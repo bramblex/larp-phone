@@ -1,18 +1,52 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rand::Rng;
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::MusicConfig;
 
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "m4a", "ogg", "aac", "opus"];
-const VOL_STEPS: &[u8] = &[10, 25, 40, 60, 80, 100];
+const VOL_STEPS: &[u8] = &[10, 20, 35, 50, 75, 100];
+/// Maximum linear output amplitude when user volume is at 100% (capped at 50% of raw full scale).
+const MAX_OUTPUT_GAIN: f32 = 0.50;
+/// Perceptual loudness normalization target RMS (~ -14 dBFS active level).
+const TARGET_RMS: f32 = 0.20;
+/// Silence gate floor (~ -38 dBFS) so quiet intros/pauses are neither measured nor boosted.
+const NOISE_GATE_RMS: f32 = 0.012;
+const MIN_TRACK_GAIN: f32 = 0.35;
+const MAX_TRACK_GAIN: f32 = 2.80;
+const PEAK_CEILING: f32 = 0.95;
+
+/// Maps 0..=100 UI volume to linear rodio Sink gain, capped at 0.50 with a perceptual curve.
+pub fn volume_percent_to_gain(vol: u8) -> f32 {
+    if vol == 0 {
+        return 0.0;
+    }
+    let t = (vol.min(100) as f32) / 100.0;
+    t.powf(1.5) * MAX_OUTPUT_GAIN
+}
+
+/// Transparent soft-knee limiter: untouched below 0.85, smoothly saturates below 0.98.
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.85;
+    const HEADROOM: f32 = 0.13;
+    let abs = x.abs();
+    if abs <= KNEE {
+        x
+    } else {
+        x.signum() * (KNEE + HEADROOM * ((abs - KNEE) / HEADROOM).tanh())
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LyricLine {
@@ -87,7 +121,7 @@ pub struct MusicEngine {
 }
 
 impl MusicEngine {
-    pub fn start(cfg: &MusicConfig) -> Self {
+    pub fn start(cfg: &MusicConfig, cache_dir: Option<PathBuf>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<MusicCmd>();
         let shared = Arc::new(Mutex::new(SharedMusicState {
             folder: cfg.folder.clone(),
@@ -109,11 +143,12 @@ impl MusicEngine {
         let worker_shared = Arc::clone(&shared);
         let init_folder = cfg.folder.clone();
         let init_last = cfg.last_track.clone();
+        let cache_file = cache_dir.map(|d| d.join("music-loudness.json"));
 
         std::thread::Builder::new()
             .name("phone-hub-music".into())
             .spawn(move || {
-                music_worker_loop(rx, worker_shared, init_folder, init_last);
+                music_worker_loop(rx, worker_shared, init_folder, init_last, cache_file);
             })
             .expect("spawn music worker");
 
@@ -389,12 +424,290 @@ fn open_default_audio_output() -> Option<AudioOutput> {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedLoudnessEntry {
+    file_size: u64,
+    mtime_secs: u64,
+    gain: f32,
+}
+
+struct LoudnessManager {
+    cache: Arc<Mutex<HashMap<String, CachedLoudnessEntry>>>,
+    cache_file: Option<PathBuf>,
+    analyze_tx: std::sync::mpsc::Sender<(PathBuf, Arc<AtomicU32>)>,
+}
+
+impl LoudnessManager {
+    fn new(cache_file: Option<PathBuf>) -> Self {
+        let loaded = cache_file
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<HashMap<String, CachedLoudnessEntry>>(&raw).ok())
+            .unwrap_or_default();
+        let cache = Arc::new(Mutex::new(loaded));
+        let (analyze_tx, analyze_rx) = std::sync::mpsc::channel::<(PathBuf, Arc<AtomicU32>)>();
+
+        let worker_cache = Arc::clone(&cache);
+        let worker_file = cache_file.clone();
+        let _ = std::thread::Builder::new()
+            .name("phone-hub-loudness".into())
+            .spawn(move || {
+                while let Ok(mut job) = analyze_rx.recv() {
+                    // Coalesce queued track switches so we only analyze the latest active track.
+                    while let Ok(newer) = analyze_rx.try_recv() {
+                        job = newer;
+                    }
+                    let (path, target_bits) = job;
+                    if let Some(gain) = analyze_track_gain_from_file(&path) {
+                        target_bits.store(gain.to_bits(), Ordering::Relaxed);
+                        if let Some((key, file_size, mtime_secs)) = file_signature(&path) {
+                            let snapshot = {
+                                let mut map = worker_cache.lock().unwrap_or_else(|e| e.into_inner());
+                                map.insert(
+                                    key,
+                                    CachedLoudnessEntry {
+                                        file_size,
+                                        mtime_secs,
+                                        gain,
+                                    },
+                                );
+                                worker_file.as_ref().map(|_| map.clone())
+                            };
+                            if let (Some(cf), Some(snap)) = (worker_file.as_ref(), snapshot) {
+                                if let Ok(json) = serde_json::to_string(&snap) {
+                                    let _ = fs::write(cf, json);
+                                }
+                            }
+                        }
+                        tracing::debug!("Loudness analyzed {:?} -> gain {:.3}", path.file_name(), gain);
+                    }
+                }
+            });
+
+        Self {
+            cache,
+            cache_file,
+            analyze_tx,
+        }
+    }
+
+    fn lookup_or_schedule(&self, path: &Path) -> (Option<f32>, Arc<AtomicU32>) {
+        if let Some((key, file_size, mtime_secs)) = file_signature(path) {
+            let map = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ent) = map.get(&key) {
+                if ent.file_size == file_size && ent.mtime_secs == mtime_secs && ent.gain.is_finite() && ent.gain > 0.0 {
+                    let gain = ent.gain.clamp(MIN_TRACK_GAIN, MAX_TRACK_GAIN);
+                    return (Some(gain), Arc::new(AtomicU32::new(gain.to_bits())));
+                }
+            }
+        }
+        let target_bits = Arc::new(AtomicU32::new(0));
+        let _ = self.analyze_tx.send((path.to_path_buf(), Arc::clone(&target_bits)));
+        let _ = &self.cache_file;
+        (None, target_bits)
+    }
+}
+
+fn file_signature(path: &Path) -> Option<(String, u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((path.to_string_lossy().to_lowercase(), meta.len(), mtime_secs))
+}
+
+/// Computes two-stage gated integrated RMS (simplified EBU R128 / ReplayGain) and peak ceiling gain.
+fn compute_track_gain_from_samples<I: Iterator<Item = f32>>(
+    samples: I,
+    sample_rate: u32,
+    channels: u16,
+) -> Option<f32> {
+    let block_len = ((sample_rate.max(8_000) as usize) * (channels.max(1) as usize) * 4) / 10;
+    let block_len = block_len.max(1024);
+
+    let mut block_ms: Vec<f32> = Vec::new();
+    let mut sum_sq: f64 = 0.0;
+    let mut count: usize = 0;
+    let mut peak: f32 = 0.0;
+
+    for s in samples {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+        sum_sq += (s as f64) * (s as f64);
+        count += 1;
+        if count >= block_len {
+            let ms = (sum_sq / count as f64) as f32;
+            if ms >= NOISE_GATE_RMS * NOISE_GATE_RMS {
+                block_ms.push(ms);
+            }
+            sum_sq = 0.0;
+            count = 0;
+        }
+    }
+    if count > 0 {
+        let ms = (sum_sq / count as f64) as f32;
+        if ms >= NOISE_GATE_RMS * NOISE_GATE_RMS {
+            block_ms.push(ms);
+        }
+    }
+    if block_ms.is_empty() || peak < NOISE_GATE_RMS {
+        return None;
+    }
+
+    // Stage 1 average across non-silent blocks, then Stage 2 relative gate (-10 dB = 0.1x power).
+    let mean_all: f64 = block_ms.iter().map(|&v| v as f64).sum::<f64>() / block_ms.len() as f64;
+    let rel_floor = (mean_all * 0.1) as f32;
+    let mut gated_sum: f64 = 0.0;
+    let mut gated_cnt: usize = 0;
+    for &ms in &block_ms {
+        if ms >= rel_floor {
+            gated_sum += ms as f64;
+            gated_cnt += 1;
+        }
+    }
+    let integrated_ms = if gated_cnt > 0 {
+        gated_sum / gated_cnt as f64
+    } else {
+        mean_all
+    };
+    let integrated_rms = integrated_ms.sqrt() as f32;
+    if integrated_rms <= 1e-5 {
+        return None;
+    }
+
+    let mut gain = (TARGET_RMS / integrated_rms).clamp(MIN_TRACK_GAIN, MAX_TRACK_GAIN);
+    let peak_cap = PEAK_CEILING / peak.max(0.01);
+    if gain > peak_cap {
+        gain = peak_cap.max(MIN_TRACK_GAIN);
+    }
+    Some(gain)
+}
+
+fn analyze_track_gain_from_file(path: &Path) -> Option<f32> {
+    let file = File::open(path).ok()?;
+    let decoder = Decoder::new(BufReader::new(file)).ok()?;
+    let sr = decoder.sample_rate();
+    let ch = decoder.channels();
+    compute_track_gain_from_samples(decoder.convert_samples::<f32>(), sr, ch)
+}
+
+/// Real-time loudness normalizer + soft limiter.
+/// - When an exact whole-track ReplayGain value is available (cached or delivered asynchronously
+///   via `target_static_gain`), smoothly locks to that constant gain so natural track dynamics stay intact.
+/// - Before analysis arrives (first-ever play of an uncached track, ~20–80ms), applies gentle
+///   real-time RMS leveling (fast attenuate on loud tracks, slow release on quiet tracks, gated above silence).
+struct AdaptiveLoudnessSource<S> {
+    inner: S,
+    channels: u16,
+    sample_rate: u32,
+    current_gain: f32,
+    target_static_gain: Arc<AtomicU32>,
+    env_ms: f32,
+    env_alpha: f32,
+    attack_alpha: f32,
+    release_alpha: f32,
+    lock_alpha: f32,
+}
+
+impl<S: Source<Item = f32>> AdaptiveLoudnessSource<S> {
+    fn new(inner: S, initial_static_gain: Option<f32>, target_static_gain: Arc<AtomicU32>) -> Self {
+        let channels = inner.channels().max(1);
+        let sample_rate = inner.sample_rate().max(8_000);
+        let samples_per_sec = (sample_rate as f32) * (channels as f32);
+        let tau = |secs: f32| 1.0 - (-1.0 / (samples_per_sec * secs)).exp();
+        Self {
+            inner,
+            channels,
+            sample_rate,
+            current_gain: initial_static_gain.unwrap_or(1.0),
+            target_static_gain,
+            env_ms: TARGET_RMS * TARGET_RMS,
+            env_alpha: tau(0.30),
+            attack_alpha: tau(0.35),
+            release_alpha: tau(2.20),
+            lock_alpha: tau(1.00),
+        }
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for AdaptiveLoudnessSource<S> {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        let raw = self.inner.next()?;
+        let static_bits = self.target_static_gain.load(Ordering::Relaxed);
+        if static_bits != 0 {
+            let target = f32::from_bits(static_bits).clamp(MIN_TRACK_GAIN, MAX_TRACK_GAIN);
+            self.current_gain += self.lock_alpha * (target - self.current_gain);
+        } else {
+            // Fast fallback leveling before background track analysis completes.
+            self.env_ms += self.env_alpha * (raw * raw - self.env_ms);
+            let rms = self.env_ms.sqrt();
+            if rms > NOISE_GATE_RMS {
+                let desired = (TARGET_RMS / rms).clamp(MIN_TRACK_GAIN, 2.2);
+                let alpha = if desired < self.current_gain {
+                    self.attack_alpha
+                } else {
+                    self.release_alpha
+                };
+                self.current_gain += alpha * (desired - self.current_gain);
+            }
+        }
+        Some(soft_limit(raw * self.current_gain))
+    }
+}
+
+impl<S: Source<Item = f32>> Source for AdaptiveLoudnessSource<S> {
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
+    }
+}
+
+fn open_normalized_track(
+    path: &Path,
+    loudness: &LoudnessManager,
+) -> Option<(AdaptiveLoudnessSource<rodio::source::SamplesConverter<Decoder<BufReader<File>>, f32>>, Option<f64>)> {
+    let file = File::open(path).ok()?;
+    let decoder = Decoder::new(BufReader::new(file)).ok()?;
+    let duration = decoder.total_duration().map(|d| d.as_secs_f64());
+    let (cached_gain, target_bits) = loudness.lookup_or_schedule(path);
+    let src = AdaptiveLoudnessSource::new(decoder.convert_samples::<f32>(), cached_gain, target_bits);
+    Some((src, duration))
+}
+
 /// Checks whether the Windows default output device changed; if so, rebuilds the output stream
 /// on the new device and seamlessly resumes the current track from its previous playback position.
 fn sync_default_output_device(
     audio_out: &mut Option<AudioOutput>,
     sink: &mut Option<Sink>,
     shared: &Arc<Mutex<SharedMusicState>>,
+    loudness: &LoudnessManager,
 ) {
     let latest_key = probe_default_output_key();
     let current_key = audio_out.as_ref().and_then(|o| o.key.clone());
@@ -432,25 +745,23 @@ fn sync_default_output_device(
     let new_sink = Sink::try_new(&new_out.handle).ok();
     let mut seek_ok = true;
     if let (Some(s), Some(path)) = (new_sink.as_ref(), track_path.as_ref()) {
-        s.set_volume(vol as f32 / 100.0);
-        if let Ok(file) = File::open(path) {
-            if let Ok(decoder) = Decoder::new(BufReader::new(file)) {
-                s.append(decoder);
-                if resume_pos > Duration::from_millis(200) {
-                    if let Err(err) = s.try_seek(resume_pos) {
-                        tracing::debug!("Audio route switch seek skipped ({:?}): {:?}", resume_pos, err);
-                        seek_ok = false;
-                    }
+        s.set_volume(volume_percent_to_gain(vol));
+        if let Some((src, _)) = open_normalized_track(path, loudness) {
+            s.append(src);
+            if resume_pos > Duration::from_millis(200) {
+                if let Err(err) = s.try_seek(resume_pos) {
+                    tracing::debug!("Audio route switch seek skipped ({:?}): {:?}", resume_pos, err);
+                    seek_ok = false;
                 }
-                if was_playing {
-                    s.play();
-                } else {
-                    s.pause();
-                }
+            }
+            if was_playing {
+                s.play();
+            } else {
+                s.pause();
             }
         }
     } else if let Some(s) = new_sink.as_ref() {
-        s.set_volume(vol as f32 / 100.0);
+        s.set_volume(volume_percent_to_gain(vol));
     }
 
     *audio_out = Some(new_out);
@@ -468,7 +779,9 @@ fn music_worker_loop(
     shared: Arc<Mutex<SharedMusicState>>,
     init_folder: String,
     init_last: String,
+    cache_file: Option<PathBuf>,
 ) {
+    let loudness = LoudnessManager::new(cache_file);
     let mut audio_out: Option<AudioOutput> = open_default_audio_output();
     let mut sink: Option<Sink> = audio_out
         .as_ref()
@@ -479,16 +792,17 @@ fn music_worker_loop(
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
         scan_and_apply(&mut g, &init_folder, &init_last);
         if let Some(s) = sink.as_ref() {
-            s.set_volume(g.volume as f32 / 100.0);
+            s.set_volume(volume_percent_to_gain(g.volume));
         }
     }
 
     let play_track = |idx: usize,
                       audio_out: &mut Option<AudioOutput>,
                       sink: &mut Option<Sink>,
-                      shared: &Arc<Mutex<SharedMusicState>>| {
+                      shared: &Arc<Mutex<SharedMusicState>>,
+                      loudness: &LoudnessManager| {
         // Ensure we always play on the current Windows default output device.
-        sync_default_output_device(audio_out, sink, shared);
+        sync_default_output_device(audio_out, sink, shared, loudness);
 
         let (path, lrc_path, vol) = {
             let g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -497,17 +811,15 @@ fn music_worker_loop(
             (PathBuf::from(&t.full_path), lp, g.volume)
         };
 
-        let Ok(file) = File::open(&path) else { return };
-        let Ok(decoder) = Decoder::new(BufReader::new(file)) else { return };
-        let duration = decoder.total_duration().map(|d| d.as_secs_f64());
+        let Some((src, duration)) = open_normalized_track(&path, loudness) else { return };
 
         if let Some(s) = sink.as_mut() {
             s.stop();
         }
         if let Some(out) = audio_out.as_ref() {
             if let Ok(new_sink) = Sink::try_new(&out.handle) {
-                new_sink.set_volume(vol as f32 / 100.0);
-                new_sink.append(decoder);
+                new_sink.set_volume(volume_percent_to_gain(vol));
+                new_sink.append(src);
                 new_sink.play();
                 *sink = Some(new_sink);
             }
@@ -543,10 +855,10 @@ fn music_worker_loop(
                         g.playing_idx == Some(idx)
                     };
                     if same_playing {
-                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared, &loudness);
                         toggle_playback(&mut sink, &shared);
                     } else {
-                        play_track(idx, &mut audio_out, &mut sink, &shared);
+                        play_track(idx, &mut audio_out, &mut sink, &shared, &loudness);
                     }
                 }
                 MusicCmd::Toggle => {
@@ -559,20 +871,20 @@ fn music_worker_loop(
                         }
                     };
                     if let Some(idx) = need_start {
-                        play_track(idx, &mut audio_out, &mut sink, &shared);
+                        play_track(idx, &mut audio_out, &mut sink, &shared, &loudness);
                     } else {
-                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared, &loudness);
                         toggle_playback(&mut sink, &shared);
                     }
                 }
                 MusicCmd::Next => {
                     if let Some(next_idx) = pick_next_index(&shared, true) {
-                        play_track(next_idx, &mut audio_out, &mut sink, &shared);
+                        play_track(next_idx, &mut audio_out, &mut sink, &shared, &loudness);
                     }
                 }
                 MusicCmd::Prev => {
                     if let Some(prev_idx) = pick_next_index(&shared, false) {
-                        play_track(prev_idx, &mut audio_out, &mut sink, &shared);
+                        play_track(prev_idx, &mut audio_out, &mut sink, &shared, &loudness);
                     }
                 }
                 MusicCmd::MoveFocus(delta) => {
@@ -601,7 +913,7 @@ fn music_worker_loop(
                     g.volume = next;
                     g.config_dirty = true;
                     if let Some(s) = sink.as_ref() {
-                        s.set_volume(next as f32 / 100.0);
+                        s.set_volume(volume_percent_to_gain(next));
                     }
                 }
                 MusicCmd::SetVolume(vol) => {
@@ -610,7 +922,7 @@ fn music_worker_loop(
                     g.volume = v;
                     g.config_dirty = true;
                     if let Some(s) = sink.as_ref() {
-                        s.set_volume(v as f32 / 100.0);
+                        s.set_volume(volume_percent_to_gain(v));
                     }
                 }
                 MusicCmd::SetMode(mode) => {
@@ -636,7 +948,7 @@ fn music_worker_loop(
                         g.paused_by_plugin.as_deref() == Some(app_id.as_str())
                     };
                     if should_resume {
-                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared, &loudness);
                         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
                         if g.paused_by_plugin.as_deref() == Some(app_id.as_str()) {
                             g.paused_by_plugin = None;
@@ -654,7 +966,7 @@ fn music_worker_loop(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if last_device_check.elapsed() >= DEVICE_POLL_INTERVAL {
                     last_device_check = Instant::now();
-                    sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                    sync_default_output_device(&mut audio_out, &mut sink, &shared, &loudness);
                 }
                 // Auto-advance when current track finishes naturally
                 let finished = {
@@ -665,7 +977,7 @@ fn music_worker_loop(
                 };
                 if finished {
                     if let Some(next_idx) = pick_auto_next_index(&shared) {
-                        play_track(next_idx, &mut audio_out, &mut sink, &shared);
+                        play_track(next_idx, &mut audio_out, &mut sink, &shared, &loudness);
                     }
                 }
             }
@@ -898,5 +1210,76 @@ mod tests {
                 "opened device must stay on system default instead of silently falling back"
             );
         }
+    }
+
+    #[test]
+    fn volume_curve_caps_at_half_scale_and_is_monotonic() {
+        assert_eq!(volume_percent_to_gain(0), 0.0);
+        assert!((volume_percent_to_gain(100) - 0.50).abs() < 1e-6);
+        assert!((volume_percent_to_gain(255) - 0.50).abs() < 1e-6);
+        let mut prev = 0.0;
+        for v in 1..=100 {
+            let g = volume_percent_to_gain(v);
+            assert!(g > prev && g <= 0.50);
+            prev = g;
+        }
+    }
+
+    #[test]
+    fn loudness_normalization_balances_quiet_and_loud_tracks() {
+        let make_sine = |amp: f32| {
+            (0..96_000).map(move |i| amp * (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin())
+        };
+        let quiet_gain = compute_track_gain_from_samples(make_sine(0.12), 48_000, 2).unwrap();
+        let loud_gain = compute_track_gain_from_samples(make_sine(0.85), 48_000, 2).unwrap();
+        assert!(quiet_gain > 1.5, "quiet track should be boosted, got {quiet_gain}");
+        assert!(loud_gain < 0.5, "loud track should be attenuated, got {loud_gain}");
+        let quiet_out_rms = (0.12 / std::f32::consts::SQRT_2) * quiet_gain;
+        let loud_out_rms = (0.85 / std::f32::consts::SQRT_2) * loud_gain;
+        assert!(
+            (quiet_out_rms - loud_out_rms).abs() < 0.02,
+            "normalized RMS should match: quiet={quiet_out_rms}, loud={loud_out_rms}"
+        );
+    }
+
+    #[test]
+    fn soft_limiter_preserves_normal_range_and_prevents_clipping() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(-0.84), -0.84);
+        assert!(soft_limit(3.0) < 0.99 && soft_limit(3.0) > 0.95);
+        assert!(soft_limit(-5.0) > -0.99 && soft_limit(-5.0) < -0.95);
+    }
+
+    struct VecSource {
+        samples: std::vec::IntoIter<f32>,
+    }
+    impl Iterator for VecSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.samples.next()
+        }
+    }
+    impl Source for VecSource {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn adaptive_source_converges_to_injected_static_gain() {
+        let target = Arc::new(AtomicU32::new(0.5_f32.to_bits()));
+        let raw = vec![0.4_f32; 48_000 * 2 * 4]; // 4 seconds stereo
+        let src = AdaptiveLoudnessSource::new(VecSource { samples: raw.into_iter() }, None, target);
+        let last = src.last().unwrap();
+        assert!((last - 0.2).abs() < 0.01, "expected smooth convergence to 0.4 * 0.5 = 0.2, got {last}");
     }
 }

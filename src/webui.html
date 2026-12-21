@@ -115,7 +115,7 @@
           </select>
         </div>
         <div>
-          <label>音量 (<span id="volText">25</span>%)</label>
+          <label>音量 (<span id="volText">25</span>% · 上限 50% / 响度自适应)</label>
           <input id="musicVol" type="range" min="0" max="100" value="25" oninput="volText.textContent=this.value" onchange="apiPost('/api/music/volume',{volume:Number(this.value)})" />
         </div>
       </div>

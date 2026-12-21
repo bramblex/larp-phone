@@ -250,7 +250,8 @@ async fn main() {
     let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&config_path), &active_profile);
     let initial_plugins = resolve_all_plugins(&cfg, &config_path, &HashMap::new(), &HashMap::new());
 
-    let music = MusicEngine::start(&cfg.music);
+    let cache_dir = config_path.parent().map(|p| p.to_path_buf());
+    let music = MusicEngine::start(&cfg.music, cache_dir);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<HubCommand>();
     let init_status = HubStatusSnapshot {
         state: if cli.always_open {
