@@ -1,0 +1,64 @@
+# larp-phone-hub
+
+Extensible in-game smartphone framework & video streaming hub for **GTA VI (`larp`)** — featuring a built-in background music player, exclusive gamepad/keyboard input routing, a WebSocket + Shared Memory (`LPS1`) plugin protocol, and a local browser configuration UI.
+
+GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：内置支持后台播放的本地音乐 APP，独占接管手机操作按键，并通过标准化的 **WebSocket 控制面 + 独立共享内存视频流** 协议接入任意第三方插件应用。
+
+---
+
+## Core Architecture
+
+- **Microkernel Host (`phone-hub`)**:
+  - Watches in-game phone Render Target telemetry (`Local\LarpPhoneStatus` / `LPST`).
+  - Exclusively owns the game video output (`Local\LarpPhoneStreamFB` / `LPS1`) and input hijack lease (`FLAG_HIJACK_INPUT`).
+  - Runs the only built-in app (**Music**, with background playback & `.lrc` lyrics).
+  - Hosts a local **WebSocket Plugin Bus** (`ws://127.0.0.1:19880/ws`) and a **Browser Config WebUI** (`http://127.0.0.1:19880/`).
+- **Plugins (e.g. `hongguo-open-player`, `HGhub`, custom apps)**:
+  - Connect to Phone Hub over WebSocket, receive 8 standardized logical keys + lifecycle events, and emit `exit` / `audio_focus` / `toast`.
+  - Push `512×1024` BGRA8/RGBA8 frames to their own `LPS1` Shared Memory mapping (`Local\LarpPhoneApp_<id>`).
+
+See detailed design specs:
+- [System Architecture](docs/architecture.md)
+- [Plugin Protocol (`LPS1` / `LPST` / WebSocket)](docs/plugin-protocol.md)
+
+---
+
+## Controls (Gamepad & Keyboard 1:1 Aligned)
+
+While inside Phone Hub or any plugin app, **only** the 10 phone keys below are exclusively hijacked from the game. **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
+
+| Action | Gamepad | Keyboard | Delivered to Plugin? |
+|---|---|---|---|
+| Enter Phone Hub (when in-game phone is open) | `RB` | `E` | No (Hub system key, 0-frame leak) |
+| Exit Phone Hub back to native phone | `LB` | `Q` | No (Hub system key, 220 ms release grace) |
+| **Force-exit any plugin back to Hub Home** | **Hold `B` (≥ 550 ms)** | **Hold `Backspace` (≥ 550 ms)** | No (Hub OS Home key) |
+| Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` | Yes (`up` / `down` / `left` / `right`) |
+| Confirm / Play / Pause | `A` | `Enter` | Yes (`confirm`) |
+| Back / Plugin-decided Exit | Short press `B` | Short press `Backspace` | Yes (`back`) |
+| Function 1 | `X` | `X` | Yes (`fn1`) |
+| Function 2 | `Y` | `Y` | Yes (`fn2`) |
+
+---
+
+## Quick Start
+
+### 1. Build `larp` with Phone Hub support (`feat/phone-hub`)
+Use the clean `feat/phone-hub` branch (no force-feedback dependencies) and enable `mode = shm` in `phone-stream.ini`.
+
+### 2. Build & Run `phone-hub`
+```powershell
+cargo build --release
+.\target\release\phone-hub.exe --config ..\phone-hub.json
+```
+
+### 3. Configure in Browser
+Open `http://127.0.0.1:19880/` in any browser to configure:
+- Music folder, playback mode (`shuffle` / `list` / `single`), volume
+- Installed plugins (ID, display name, subtitle, icon, launch command, SHM name, enabled toggle)
+- Live hub state, connected plugins, and quick music controls
+
+---
+
+## License
+
+GPL-3.0-only (matching `larp` / plugin ecosystem).

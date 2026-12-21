@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Phone Hub 配置中心</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #131b2c;
+      --border: #24324d;
+      --text: #eef3ff;
+      --muted: #93a4c4;
+      --green: #1ed760;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      background: radial-gradient(circle at top right, #162238 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 18px; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: 0.5px; }
+    .pill { padding: 6px 12px; border-radius: 999px; font-size: 13px; background: #192640; border: 1px solid var(--border); color: var(--muted); }
+    .pill.live { color: var(--green); border-color: rgba(30,215,96,.45); }
+    .card {
+      background: rgba(19, 27, 44, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 20px;
+    }
+    .card h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #dbe7ff; display: flex; justify-content: space-between; align-items: center; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    input, select {
+      width: 100%; padding: 9px 11px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0d1422; color: var(--text);
+      font-size: 14px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--blue); }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    button {
+      padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: #1c2944; color: var(--text); cursor: pointer; font-size: 13px; font-weight: 600;
+    }
+    button:hover { background: #26385c; }
+    button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    button.green { background: #15803d; border-color: #16a34a; color: #fff; }
+    button.danger { background: #7f1d1d; border-color: #b91c1c; color: #fff; }
+    .plugin-item {
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 12px;
+      background: #0e1525;
+    }
+    .plugin-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
+    .badge { font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #1b2842; color: var(--muted); }
+    .badge.on { color: var(--green); background: rgba(30,215,96,.12); }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .toast {
+      position: fixed; right: 24px; bottom: 24px; padding: 10px 16px; border-radius: 10px;
+      background: #1e293b; border: 1px solid var(--green); color: #fff; display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <div class="title">GTA VI · Phone Hub 配置中心</div>
+        <div class="hint">WebSocket 插件总线: <code id="wsUrl">ws://127.0.0.1:19880/ws</code> · 主输出 SHM: <code>Local\LarpPhoneStreamFB</code></div>
+      </div>
+      <div class="row">
+        <span class="pill" id="statePill">连接中...</span>
+        <button onclick="apiPost('/api/hub/exit-app')">强制退回主界面</button>
+        <button onclick="apiPost('/api/hub/exit')">退回原生手机</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>♪ 内置后台音乐</span>
+        <span class="hint" id="musicLive">未播放</span>
+      </h2>
+      <div class="grid2">
+        <div>
+          <label>本地音乐文件夹</label>
+          <input id="musicFolder" placeholder="E:\Music" />
+        </div>
+        <div>
+          <label>播放模式</label>
+          <select id="musicMode">
+            <option value="shuffle">随机播放 (shuffle)</option>
+            <option value="list">列表循环 (list)</option>
+            <option value="single">单曲循环 (single)</option>
+          </select>
+        </div>
+        <div>
+          <label>音量 (<span id="volText">25</span>%)</label>
+          <input id="musicVol" type="range" min="0" max="100" value="25" oninput="volText.textContent=this.value" onchange="apiPost('/api/music/volume',{volume:Number(this.value)})" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px;">
+        <button class="green" onclick="apiPost('/api/music/toggle')">播放 / 暂停</button>
+        <button onclick="apiPost('/api/music/prev')">上一首</button>
+        <button onclick="apiPost('/api/music/next')">下一首</button>
+        <button onclick="apiPost('/api/music/rescan')">重新扫描目录</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>🧩 插件应用（WebSocket + 独立 SHM）</span>
+        <button onclick="addPlugin()">+ 新增插件</button>
+      </h2>
+      <div id="pluginList"></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="primary" onclick="saveConfig()">保存全部配置并热加载</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🎮 键位说明（手柄与键盘 1:1 对齐，不屏蔽油门/摇杆/WASD）</h2>
+      <div class="hint">
+        • <b>进入 Phone Hub</b>：手柄 <code>RB</code> / 键盘 <code>E</code>（原生手机打开时）<br/>
+        • <b>退回游戏原生手机</b>：手柄 <code>LB</code> / 键盘 <code>Q</code><br/>
+        • <b>强制退出任意插件回主界面</b>：长按手柄 <code>B</code> / 长按键盘 <code>Backspace</code>（≥ 550ms）<br/>
+        • <b>转发给插件的 8 个标准逻辑键</b>：方向键（十字键 / 方向键）、确认（<code>A</code> / <code>Enter</code>）、返回（短按 <code>B</code> / <code>Backspace</code>）、功能1（<code>X</code> / <code>X</code>）、功能2（<code>Y</code> / <code>Y</code>）
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let cfg = null;
+    let connectedSet = new Set();
+
+    function notify(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.style.display = 'none', 1800);
+    }
+
+    async function apiPost(url, body) {
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : '{}'
+      });
+      refreshStatus();
+    }
+
+    function renderPlugins() {
+      const box = document.getElementById('pluginList');
+      box.innerHTML = '';
+      (cfg.plugins || []).forEach((p, idx) => {
+        const on = connectedSet.has(p.id);
+        const div = document.createElement('div');
+        div.className = 'plugin-item';
+        div.innerHTML = `
+          <div class="plugin-top">
+            <div class="row">
+              <strong>${p.name || p.id}</strong>
+              <span class="badge ${on ? 'on' : ''}">${on ? '● WS 已连接' : '○ 未连接'}</span>
+            </div>
+            <div class="row">
+              <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" style="width:auto" ${p.enabled ? 'checked' : ''} onchange="cfg.plugins[${idx}].enabled=this.checked" /> 启用
+              </label>
+              <button class="danger" onclick="removePlugin(${idx})">删除</button>
+            </div>
+          </div>
+          <div class="grid2">
+            <div><label>插件 ID</label><input value="${esc(p.id)}" oninput="cfg.plugins[${idx}].id=this.value" /></div>
+            <div><label>显示名称</label><input value="${esc(p.name)}" oninput="cfg.plugins[${idx}].name=this.value" /></div>
+            <div><label>副标题</label><input value="${esc(p.subtitle||'')}" oninput="cfg.plugins[${idx}].subtitle=this.value" /></div>
+            <div><label>主题色 (#RRGGBB)</label><input value="${esc(p.accent||'#3b82f6')}" oninput="cfg.plugins[${idx}].accent=this.value" /></div>
+            <div><label>独立 SHM 名称</label><input value="${esc(p.shm_name||'')}" oninput="cfg.plugins[${idx}].shm_name=this.value" /></div>
+            <div><label>图标路径（可选 PNG）</label><input value="${esc(p.icon_path||'')}" oninput="cfg.plugins[${idx}].icon_path=this.value" /></div>
+          </div>
+          <div style="margin-top:10px;">
+            <label>启动命令（launch_cmd，打开时若未连接则自动拉起）</label>
+            <input value="${esc(p.launch_cmd||'')}" oninput="cfg.plugins[${idx}].launch_cmd=this.value" />
+          </div>
+        `;
+        box.appendChild(div);
+      });
+    }
+
+    function esc(s) {
+      return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+    }
+
+    function addPlugin() {
+      cfg.plugins = cfg.plugins || [];
+      cfg.plugins.push({
+        id: 'custom-' + (cfg.plugins.length + 1),
+        name: '新插件',
+        subtitle: 'WebSocket 插件',
+        accent: '#3b82f6',
+        icon_path: '',
+        shm_name: 'Local\\LarpPhoneApp_custom',
+        launch_cmd: '',
+        enabled: true
+      });
+      renderPlugins();
+    }
+
+    function removePlugin(idx) {
+      cfg.plugins.splice(idx, 1);
+      renderPlugins();
+    }
+
+    async function saveConfig() {
+      cfg.music.folder = document.getElementById('musicFolder').value.trim();
+      cfg.music.mode = document.getElementById('musicMode').value;
+      cfg.music.volume = Number(document.getElementById('musicVol').value);
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      notify('配置已保存并热加载');
+    }
+
+    async function loadConfig() {
+      const res = await fetch('/api/config');
+      cfg = await res.json();
+      document.getElementById('musicFolder').value = cfg.music.folder || '';
+      document.getElementById('musicMode').value = cfg.music.mode || 'shuffle';
+      document.getElementById('musicVol').value = cfg.music.volume ?? 25;
+      document.getElementById('volText').textContent = cfg.music.volume ?? 25;
+      document.getElementById('wsUrl').textContent = `ws://127.0.0.1:${cfg.server?.port || 19880}/ws`;
+      renderPlugins();
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const st = await res.json();
+        const pill = document.getElementById('statePill');
+        const stateMap = {
+          closed: '◌ 等待游戏打开手机',
+          native: '○ 原生手机（按 RB / E 进入 Hub）',
+          hub_home: '● Phone Hub 主界面（已独占手机按键）',
+          app_active: `● 插件运行中: ${st.active_plugin_id || ''}`
+        };
+        pill.textContent = stateMap[st.state] || st.state;
+        pill.className = 'pill ' + ((st.state === 'hub_home' || st.state === 'app_active') ? 'live' : '');
+        const m = st.music;
+        document.getElementById('musicLive').textContent = m
+          ? `${m.playing ? '▶ 播放中' : '⏸ 暂停'}: ${m.title} - ${m.artist} (${m.track_count}首)`
+          : '';
+        const prevKey = [...connectedSet].sort().join(',');
+        connectedSet = new Set(st.connected_plugins || []);
+        const nextKey = [...connectedSet].sort().join(',');
+        if (cfg && prevKey !== nextKey) renderPlugins();
+      } catch (_) {}
+    }
+
+    loadConfig().then(refreshStatus);
+    setInterval(refreshStatus, 1500);
+  </script>
+</body>
+</html>

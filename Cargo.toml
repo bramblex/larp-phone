@@ -1,0 +1,36 @@
+[package]
+name = "phone-hub"
+version = "0.1.0"
+edition = "2024"
+description = "Extensible in-game smartphone framework & video streaming hub for GTA VI (larp)"
+license = "GPL-3.0-only"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+encoding_rs = "0.8"
+fontdue = "0.9"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rand = "0.9"
+rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Media_Multimedia",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
