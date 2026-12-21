@@ -19,7 +19,7 @@ use crate::protocol::{
     FLAG_HIJACK_INPUT, FLAG_HUB_READY, HUB_PROTOCOL_VERSION, HubToPluginMessage, LifecycleState,
     LogicalKey, PluginCapabilities, PluginToHubMessage,
 };
-use crate::render::{HomeAppTile, OverlayHints, PhoneRenderer, parse_hex_color};
+use crate::render::{HOME_GRID_COLS, HomeAppTile, OverlayHints, PhoneRenderer, parse_hex_color};
 use crate::shm::{PluginShmReader, ShmWriter, StatusReader};
 
 const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(350);
@@ -1240,29 +1240,8 @@ fn handle_desktop_key(
 ) -> Option<String> {
     let n = tiles.len();
     match key {
-        LogicalKey::Left => {
-            if n > 0 {
-                *focus = (*focus + n - 1) % n;
-            }
-        }
-        LogicalKey::Right => {
-            if n > 0 {
-                *focus = (*focus + 1) % n;
-            }
-        }
-        LogicalKey::Up => {
-            if n > 2 {
-                *focus = (*focus + n - 2) % n;
-            } else if n > 0 {
-                *focus = (*focus + n - 1) % n;
-            }
-        }
-        LogicalKey::Down => {
-            if n > 2 {
-                *focus = (*focus + 2) % n;
-            } else if n > 0 {
-                *focus = (*focus + 1) % n;
-            }
+        LogicalKey::Left | LogicalKey::Right | LogicalKey::Up | LogicalKey::Down => {
+            *focus = step_home_focus(*focus, n, key);
         }
         LogicalKey::Confirm => {
             if let Some(tile) = tiles.get(*focus) {
@@ -1351,6 +1330,31 @@ fn build_home_tiles(resolved: &[ResolvedPlugin]) -> Vec<HomeAppTile> {
     tiles
 }
 
+fn step_home_focus(focus: usize, n: usize, key: LogicalKey) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    match key {
+        LogicalKey::Left => (focus + n - 1) % n,
+        LogicalKey::Right => (focus + 1) % n,
+        LogicalKey::Up => {
+            if n > HOME_GRID_COLS {
+                (focus + n - HOME_GRID_COLS) % n
+            } else {
+                (focus + n - 1) % n
+            }
+        }
+        LogicalKey::Down => {
+            if n > HOME_GRID_COLS {
+                (focus + HOME_GRID_COLS) % n
+            } else {
+                (focus + 1) % n
+            }
+        }
+        _ => focus,
+    }
+}
+
 fn current_clock_hhmm() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1378,5 +1382,26 @@ fn current_clock_hhmm() -> String {
     } else {
         let mins = (secs / 60) % 1440;
         format!("{:02}:{:02}", mins / 60, mins % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_grid_navigation_uses_three_columns() {
+        assert_eq!(HOME_GRID_COLS, 3);
+        // 6 tiles => 2 rows x 3 cols: [0,1,2] / [3,4,5]
+        assert_eq!(step_home_focus(0, 6, LogicalKey::Right), 1);
+        assert_eq!(step_home_focus(0, 6, LogicalKey::Down), 3);
+        assert_eq!(step_home_focus(1, 6, LogicalKey::Down), 4);
+        assert_eq!(step_home_focus(2, 6, LogicalKey::Down), 5);
+        assert_eq!(step_home_focus(4, 6, LogicalKey::Up), 1);
+        assert_eq!(step_home_focus(0, 6, LogicalKey::Up), 3);
+        assert_eq!(step_home_focus(0, 6, LogicalKey::Left), 5);
+        // Single-row fallback when tiles <= 3
+        assert_eq!(step_home_focus(0, 3, LogicalKey::Down), 1);
+        assert_eq!(step_home_focus(0, 3, LogicalKey::Up), 2);
     }
 }

@@ -5,6 +5,10 @@ use fontdue::{Font, FontSettings, Metrics};
 
 use crate::music::MusicSnapshot;
 
+pub const HOME_GRID_COLS: usize = 3;
+pub const HOME_GRID_ROWS: usize = 4;
+pub const HOME_GRID_PER_PAGE: usize = HOME_GRID_COLS * HOME_GRID_ROWS;
+
 #[derive(Clone, Copy)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
@@ -77,14 +81,14 @@ impl PhoneRenderer {
             456,
         );
 
-        // App grid (2 columns x 3 rows per page; auto-pages when > 6 tiles)
-        let card_w = 216;
-        let card_h = 166;
-        let gap_x = 24;
-        let gap_y = 20;
-        let start_x = 28;
+        // App grid (3 columns x 4 rows per page; auto-pages when > 12 tiles)
+        let card_w = 146;
+        let card_h = 150;
+        let gap_x = 13;
+        let gap_y = 14;
+        let start_x = 24;
         let start_y = 148;
-        let per_page = 6usize;
+        let per_page = HOME_GRID_PER_PAGE;
         let page = focus_idx / per_page;
         let page_start = page * per_page;
         let total_pages = tiles.len().div_ceil(per_page).max(1);
@@ -102,8 +106,8 @@ impl PhoneRenderer {
 
         for (slot, tile) in tiles.iter().skip(page_start).take(per_page).enumerate() {
             let idx = page_start + slot;
-            let col = slot % 2;
-            let row = slot / 2;
+            let col = slot % HOME_GRID_COLS;
+            let row = slot / HOME_GRID_COLS;
             let x = start_x + col * (card_w + gap_x);
             let y = start_y + row * (card_h + gap_y);
             let focused = idx == focus_idx;
@@ -113,7 +117,7 @@ impl PhoneRenderer {
             } else {
                 Rgba(21, 28, 44, 225)
             };
-            self.fill_rounded_rect(buf, x, y, card_w, card_h, 22, bg);
+            self.fill_rounded_rect(buf, x, y, card_w, card_h, 20, bg);
             if focused {
                 self.stroke_rounded_rect(
                     buf,
@@ -121,18 +125,18 @@ impl PhoneRenderer {
                     y,
                     card_w,
                     card_h,
-                    22,
+                    20,
                     3,
                     Rgba(tile.accent[0], tile.accent[1], tile.accent[2], 255),
                 );
             } else {
-                self.stroke_rounded_rect(buf, x, y, card_w, card_h, 22, 1, Rgba(55, 68, 95, 160));
+                self.stroke_rounded_rect(buf, x, y, card_w, card_h, 20, 1, Rgba(55, 68, 95, 160));
             }
 
-            // App icon box
-            let icon_x = x + 20;
-            let icon_y = y + 20;
+            // App icon box (horizontally centered)
             let icon_sz = 64;
+            let icon_x = x + (card_w - icon_sz) / 2;
+            let icon_y = y + 18;
             self.fill_rounded_rect(
                 buf,
                 icon_x,
@@ -156,25 +160,33 @@ impl PhoneRenderer {
                 } else {
                     tile.name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| badge.to_string())
                 };
-                self.draw_text(buf, icon_x + 18, icon_y + 15, &label, 30.0, Rgba(255, 255, 255, 255), 40);
+                self.draw_text_centered(buf, icon_x, icon_y + 15, &label, 30.0, Rgba(255, 255, 255, 255), icon_sz);
             }
 
             // Status dot or unread notification badge
             if tile.badge_count > 0 {
-                let bx = x + card_w - 38;
-                let by = y + 12;
-                self.fill_rounded_rect(buf, bx, by, 28, 22, 11, Rgba(239, 68, 68, 255));
+                let bx = x + card_w - 34;
+                let by = y + 10;
+                self.fill_rounded_rect(buf, bx, by, 26, 20, 10, Rgba(239, 68, 68, 255));
                 let badge_txt = if tile.badge_count > 99 {
                     "99+".to_string()
                 } else {
                     tile.badge_count.to_string()
                 };
-                self.draw_text(buf, bx + 6, by + 3, &badge_txt, 13.0, Rgba(255, 255, 255, 255), 22);
+                self.draw_text_centered(buf, bx, by + 2, &badge_txt, 12.0, Rgba(255, 255, 255, 255), 26);
             } else if (tile.is_music && music.playing) || (!tile.is_music && tile.connected) {
-                self.fill_circle(buf, x + card_w - 22, y + 24, 6, Rgba(34, 215, 110, 255));
+                self.fill_circle(buf, x + card_w - 16, y + 18, 5, Rgba(34, 215, 110, 255));
             }
 
-            self.draw_text(buf, x + 20, y + 98, &tile.name, 22.0, Rgba(248, 250, 255, 255), card_w - 36);
+            self.draw_text_centered(
+                buf,
+                x + 8,
+                y + 94,
+                &tile.name,
+                18.0,
+                Rgba(248, 250, 255, 255),
+                card_w - 16,
+            );
             let sub = if tile.is_music {
                 if music.playing {
                     "正在后台播放"
@@ -188,7 +200,15 @@ impl PhoneRenderer {
             } else {
                 "插件应用"
             };
-            self.draw_text(buf, x + 20, y + 128, sub, 15.0, Rgba(156, 170, 198, 255), card_w - 36);
+            self.draw_text_centered(
+                buf,
+                x + 8,
+                y + 120,
+                sub,
+                13.0,
+                Rgba(156, 170, 198, 255),
+                card_w - 16,
+            );
         }
 
         // Bottom mini music bar
@@ -628,6 +648,43 @@ impl PhoneRenderer {
                 blend_px(buf, self.width, dx, dy, c);
             }
         }
+    }
+
+    fn measure_clamped_text_width(&mut self, text: &str, size: f32, max_width: usize) -> usize {
+        let Some(font) = self.font.as_ref() else { return 0 };
+        let size_key = (size * 10.0) as u16;
+        let mut cursor_x = 0.0f32;
+        let max_x = max_width as f32;
+        for ch in text.chars() {
+            if ch == '\n' || ch == '\r' {
+                continue;
+            }
+            let entry = self
+                .glyph_cache
+                .entry((ch, size_key))
+                .or_insert_with(|| font.rasterize(ch, size));
+            let adv = entry.0.advance_width;
+            if cursor_x + adv > max_x {
+                break;
+            }
+            cursor_x += adv;
+        }
+        (cursor_x.round() as usize).min(max_width)
+    }
+
+    fn draw_text_centered(
+        &mut self,
+        buf: &mut [u8],
+        x: usize,
+        y: usize,
+        text: &str,
+        size: f32,
+        color: Rgba,
+        box_width: usize,
+    ) {
+        let text_w = self.measure_clamped_text_width(text, size, box_width);
+        let offset = box_width.saturating_sub(text_w) / 2;
+        self.draw_text(buf, x + offset, y, text, size, color, box_width.saturating_sub(offset));
     }
 
     fn draw_text(
