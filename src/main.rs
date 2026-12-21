@@ -2,11 +2,13 @@ mod config;
 mod hub;
 mod input;
 mod music;
+mod plugins;
 mod protocol;
 mod render;
 mod server;
 mod shm;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,10 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 use crate::config::{HubConfig, resolve_config_path};
 use crate::hub::{HubCommand, HubRuntimeOptions, HubShared, HubStatusSnapshot, HubView, PhoneState, run_hub_loop};
 use crate::music::MusicEngine;
+use crate::plugins::{
+    install_lpp_from_path_or_url, list_profile_sets, remove_installed_plugin, resolve_all_plugins,
+    validate_profile_set,
+};
 use crate::protocol::{DEFAULT_STATUS_SHM, DEFAULT_STREAM_SHM};
 
 struct CliArgs {
@@ -33,7 +39,7 @@ struct CliArgs {
     status_shm: String,
 }
 
-fn parse_args() -> CliArgs {
+fn parse_args(args: &[String]) -> CliArgs {
     let mut out = CliArgs {
         config: None,
         port: None,
@@ -43,7 +49,6 @@ fn parse_args() -> CliArgs {
         stream_shm: DEFAULT_STREAM_SHM.into(),
         status_shm: DEFAULT_STATUS_SHM.into(),
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -81,8 +86,152 @@ fn parse_args() -> CliArgs {
     out
 }
 
+/// Handles `phone-hub plugin <install|remove|list|profile>` subcommands synchronously.
+fn run_plugin_cli(args: &[String]) -> i32 {
+    let mut config_arg: Option<PathBuf> = None;
+    let mut sha256_arg: Option<String> = None;
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" if i + 1 < args.len() => {
+                config_arg = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--sha256" if i + 1 < args.len() => {
+                sha256_arg = Some(args[i + 1].clone());
+                i += 2;
+            }
+            other => {
+                positional.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let config_path = resolve_config_path(config_arg);
+    let mut cfg = HubConfig::load_or_default(&config_path);
+    let plugins_dir = cfg.resolve_plugins_dir(&config_path);
+    let profiles_dir = cfg.resolve_profiles_dir(&config_path);
+    let active_profile = cfg.effective_active_profile();
+
+    match positional.first().map(|s| s.as_str()) {
+        Some("list") | None => {
+            let list = resolve_all_plugins(&cfg, &config_path, &HashMap::new(), &HashMap::new());
+            println!("Active profile: {active_profile}");
+            println!("Plugins dir   : {}", plugins_dir.display());
+            println!("Profiles dir  : {}", profiles_dir.display());
+            if list.is_empty() {
+                println!("(暂无插件)");
+            } else {
+                for p in list {
+                    println!(
+                        "  {:<18} {:<10} {:<8} enabled={:<5} {}",
+                        p.id,
+                        format!("{:?}", p.source),
+                        p.version,
+                        p.enabled,
+                        p.name
+                    );
+                }
+            }
+            0
+        }
+        Some("install") => {
+            let Some(src) = positional.get(1) else {
+                eprintln!("Usage: phone-hub plugin install <path.lpp | url> [--sha256 <hex>] [--config <path>]");
+                return 2;
+            };
+            match install_lpp_from_path_or_url(
+                src,
+                &plugins_dir,
+                &profiles_dir,
+                &active_profile,
+                sha256_arg.as_deref(),
+            ) {
+                Ok(mf) => {
+                    println!(
+                        "Installed plugin '{}' ({}) v{} -> {}",
+                        mf.id,
+                        mf.name,
+                        mf.version,
+                        plugins_dir.join(&mf.id).display()
+                    );
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    1
+                }
+            }
+        }
+        Some("remove") | Some("uninstall") => {
+            let Some(id) = positional.get(1) else {
+                eprintln!("Usage: phone-hub plugin remove <id> [--config <path>]");
+                return 2;
+            };
+            match remove_installed_plugin(&plugins_dir, id) {
+                Ok(()) => {
+                    println!("Removed plugin '{id}' (profiles preserved under {}).", profiles_dir.display());
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    1
+                }
+            }
+        }
+        Some("profile") => match positional.get(1).map(|s| s.as_str()) {
+            Some("list") | None => {
+                let sets = list_profile_sets(&profiles_dir, &active_profile);
+                for s in sets {
+                    let marker = if s == active_profile { "*" } else { " " };
+                    println!("{marker} {s}");
+                }
+                0
+            }
+            Some("use") => {
+                let Some(target) = positional.get(2) else {
+                    eprintln!("Usage: phone-hub plugin profile use <profile_set> [--config <path>]");
+                    return 2;
+                };
+                match validate_profile_set(target) {
+                    Ok(clean) => {
+                        let _ = std::fs::create_dir_all(profiles_dir.join(&clean));
+                        cfg.active_profile = clean.clone();
+                        if let Err(err) = cfg.save(&config_path) {
+                            eprintln!("Failed to save config: {err}");
+                            return 1;
+                        }
+                        println!("Switched active profile to '{clean}'.");
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("Error: {err}");
+                        1
+                    }
+                }
+            }
+            _ => {
+                eprintln!("Usage: phone-hub plugin profile <list | use <name>>");
+                2
+            }
+        },
+        _ => {
+            eprintln!("Usage: phone-hub plugin <list | install <path|url> | remove <id> | profile <list|use>>");
+            2
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(|s| s.as_str()) == Some("plugin") {
+        let code = run_plugin_cli(&raw_args[1..]);
+        std::process::exit(code);
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -90,13 +239,16 @@ async fn main() {
         )
         .init();
 
-    let cli = parse_args();
+    let cli = parse_args(&raw_args);
     let config_path = resolve_config_path(cli.config);
     let mut cfg = HubConfig::load_or_default(&config_path);
     if let Some(p) = cli.port {
         cfg.server.port = p;
     }
     let port = cfg.server.port;
+    let active_profile = cfg.effective_active_profile();
+    let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&config_path), &active_profile);
+    let initial_plugins = resolve_all_plugins(&cfg, &config_path, &HashMap::new(), &HashMap::new());
 
     let music = MusicEngine::start(&cfg.music);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<HubCommand>();
@@ -108,6 +260,8 @@ async fn main() {
         },
         view: HubView::Desktop,
         active_plugin_id: None,
+        active_profile,
+        profile_sets,
         server_port: port,
         connected_plugins: Vec::new(),
         music: music.snapshot(),
@@ -116,6 +270,7 @@ async fn main() {
     let shared = Arc::new(HubShared {
         config_path: config_path.clone(),
         config: Mutex::new(cfg),
+        resolved_plugins: Mutex::new(initial_plugins),
         status: Mutex::new(init_status),
         music,
         cmd_tx: cmd_tx.clone(),

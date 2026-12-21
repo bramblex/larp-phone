@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -7,18 +7,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::config::{HubConfig, PluginEntry};
-use crate::input::{InputAction, InputMode, InputPoller};
+use crate::config::{HubConfig, PluginProfile, ResolvedPlugin};
+use crate::input::{InputAction, InputMode, InputPoller, KeyPhase};
 use crate::music::{MusicEngine, MusicSnapshot};
+use crate::plugins::{
+    EphemeralPluginMeta, compute_workspace_fingerprint, list_profile_sets, resolve_all_plugins,
+    save_plugin_profile, validate_profile_set,
+};
 use crate::protocol::{
     AudioFocusAction, DEFAULT_HEIGHT, DEFAULT_STATUS_SHM, DEFAULT_STREAM_SHM, DEFAULT_WIDTH,
-    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HubToPluginMessage, LifecycleState, LogicalKey, PluginToHubMessage,
+    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HUB_PROTOCOL_VERSION, HubToPluginMessage, LifecycleState,
+    LogicalKey, PluginCapabilities, PluginToHubMessage,
 };
 use crate::render::{HomeAppTile, OverlayHints, PhoneRenderer, parse_hex_color};
 use crate::shm::{PluginShmReader, ShmWriter, StatusReader};
 
 const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(350);
 const EXIT_GRACE_DURATION: Duration = Duration::from_millis(220);
+const WORKSPACE_SCAN_INTERVAL: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,20 +42,13 @@ pub enum HubView {
     Music,
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, Serialize)]
-pub struct ConnectedPluginInfo {
-    pub app_id: String,
-    pub name: String,
-    pub shm_name: String,
-    pub connected: bool,
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct HubStatusSnapshot {
     pub state: PhoneState,
     pub view: HubView,
     pub active_plugin_id: Option<String>,
+    pub active_profile: String,
+    pub profile_sets: Vec<String>,
     pub server_port: u16,
     pub connected_plugins: Vec<String>,
     pub music: MusicSnapshot,
@@ -59,7 +58,10 @@ pub enum HubCommand {
     PluginConnected {
         app_id: String,
         name: Option<String>,
+        subtitle: Option<String>,
+        accent: Option<String>,
         shm_name: Option<String>,
+        capabilities: PluginCapabilities,
         tx: UnboundedSender<HubToPluginMessage>,
     },
     PluginMessage {
@@ -70,6 +72,12 @@ pub enum HubCommand {
         app_id: String,
     },
     UpdateConfig(HubConfig),
+    UpdatePluginProfile {
+        app_id: String,
+        profile: PluginProfile,
+    },
+    SwitchProfileSet(String),
+    RescanPlugins,
     WebForceEnterHub,
     WebForceExitToNative,
     WebForceExitApp,
@@ -79,13 +87,13 @@ pub enum HubCommand {
 
 struct LivePlugin {
     tx: UnboundedSender<HubToPluginMessage>,
-    shm_name: Option<String>,
-    display_name: Option<String>,
+    meta: EphemeralPluginMeta,
 }
 
 pub struct HubShared {
     pub config_path: PathBuf,
     pub config: Mutex<HubConfig>,
+    pub resolved_plugins: Mutex<Vec<ResolvedPlugin>>,
     pub status: Mutex<HubStatusSnapshot>,
     pub music: MusicEngine,
     pub cmd_tx: UnboundedSender<HubCommand>,
@@ -94,6 +102,13 @@ pub struct HubShared {
 impl HubShared {
     pub fn snapshot_config(&self) -> HubConfig {
         self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn snapshot_resolved_plugins(&self) -> Vec<ResolvedPlugin> {
+        self.resolved_plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn snapshot_status(&self) -> HubStatusSnapshot {
@@ -160,6 +175,8 @@ pub fn run_hub_loop(
 
     let mut plugins: HashMap<String, LivePlugin> = HashMap::new();
     let mut spawned: HashMap<String, Child> = HashMap::new();
+    let mut unread_badges: HashMap<String, u32> = HashMap::new();
+    let mut last_pushed_settings: HashMap<String, (String, serde_json::Value)> = HashMap::new();
     let mut toast: Option<(String, Instant)> = None;
 
     let mut frame_buf = vec![0u8; frame_bytes];
@@ -168,9 +185,28 @@ pub fn run_hub_loop(
     let mut last_render = Instant::now() - Duration::from_secs(1);
     let mut last_heartbeat = Instant::now() - Duration::from_secs(1);
     let mut last_status_sync = Instant::now() - Duration::from_secs(1);
+    let mut last_workspace_scan = Instant::now() - Duration::from_secs(5);
 
     let show_toast = |toast_slot: &mut Option<(String, Instant)>, text: String, ms: u64| {
         *toast_slot = Some((text, Instant::now() + Duration::from_millis(ms.max(400))));
+    };
+
+    // Initial scan & autostart
+    let mut resolved_cache = refresh_resolved_and_sync(
+        &shared,
+        &plugins,
+        &unread_badges,
+        &mut spawned,
+        &mut last_pushed_settings,
+        true,
+    );
+    let mut last_workspace_fp = {
+        let cfg = shared.snapshot_config();
+        compute_workspace_fingerprint(
+            &cfg.resolve_plugins_dir(&shared.config_path),
+            &cfg.resolve_profiles_dir(&shared.config_path),
+            &cfg.effective_active_profile(),
+        )
     };
 
     'main_loop: loop {
@@ -181,6 +217,30 @@ pub fn run_hub_loop(
         if let Some((_, until)) = &toast {
             if now >= *until {
                 toast = None;
+            }
+        }
+
+        // 0. Periodic dynamic workspace scan (hot-detect drop-in `plugins/` & `profiles/` edits)
+        if now.saturating_duration_since(last_workspace_scan) >= WORKSPACE_SCAN_INTERVAL {
+            last_workspace_scan = now;
+            let cfg = shared.snapshot_config();
+            let fp = compute_workspace_fingerprint(
+                &cfg.resolve_plugins_dir(&shared.config_path),
+                &cfg.resolve_profiles_dir(&shared.config_path),
+                &cfg.effective_active_profile(),
+            );
+            if fp != last_workspace_fp {
+                last_workspace_fp = fp;
+                resolved_cache = refresh_resolved_and_sync(
+                    &shared,
+                    &plugins,
+                    &unread_badges,
+                    &mut spawned,
+                    &mut last_pushed_settings,
+                    true,
+                );
+                sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
+                last_render = now - Duration::from_secs(1);
             }
         }
 
@@ -195,26 +255,136 @@ pub fn run_hub_loop(
                     }
                     break 'main_loop;
                 }
-                HubCommand::UpdateConfig(new_cfg) => {
+                HubCommand::UpdateConfig(mut new_cfg) => {
+                    if new_cfg.active_profile.trim().is_empty() {
+                        new_cfg.active_profile = "default".into();
+                    }
                     shared.music.reload_config(&new_cfg.music);
                     let _ = new_cfg.save(&shared.config_path);
                     *shared.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
+                    resolved_cache = refresh_resolved_and_sync(
+                        &shared,
+                        &plugins,
+                        &unread_badges,
+                        &mut spawned,
+                        &mut last_pushed_settings,
+                        true,
+                    );
+                    sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
                     show_toast(&mut toast, "配置已保存并热加载".into(), 1400);
+                    last_render = now - Duration::from_secs(1);
+                }
+                HubCommand::UpdatePluginProfile { app_id, profile } => {
+                    let cfg = shared.snapshot_config();
+                    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+                    let active_set = cfg.effective_active_profile();
+                    if let Err(err) = save_plugin_profile(&profiles_dir, &active_set, &app_id, &profile) {
+                        tracing::warn!("failed to save profile for {}: {}", app_id, err);
+                    } else {
+                        resolved_cache = refresh_resolved_and_sync(
+                            &shared,
+                            &plugins,
+                            &unread_badges,
+                            &mut spawned,
+                            &mut last_pushed_settings,
+                            true,
+                        );
+                        sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
+                        show_toast(&mut toast, format!("插件 {} Profile 已热更新", app_id), 1400);
+                        last_render = now - Duration::from_secs(1);
+                    }
+                }
+                HubCommand::SwitchProfileSet(new_set) => {
+                    if let Ok(clean_set) = validate_profile_set(&new_set) {
+                        let mut cfg = shared.snapshot_config();
+                        let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+                        let _ = std::fs::create_dir_all(profiles_dir.join(&clean_set));
+                        cfg.active_profile = clean_set.clone();
+                        let _ = cfg.save(&shared.config_path);
+                        *shared.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+                        resolved_cache = refresh_resolved_and_sync(
+                            &shared,
+                            &plugins,
+                            &unread_badges,
+                            &mut spawned,
+                            &mut last_pushed_settings,
+                            true,
+                        );
+                        sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
+                        show_toast(&mut toast, format!("已切换场景 Profile: {}", clean_set), 1500);
+                        last_render = now - Duration::from_secs(1);
+                    }
+                }
+                HubCommand::RescanPlugins => {
+                    resolved_cache = refresh_resolved_and_sync(
+                        &shared,
+                        &plugins,
+                        &unread_badges,
+                        &mut spawned,
+                        &mut last_pushed_settings,
+                        true,
+                    );
+                    let cfg = shared.snapshot_config();
+                    last_workspace_fp = compute_workspace_fingerprint(
+                        &cfg.resolve_plugins_dir(&shared.config_path),
+                        &cfg.resolve_profiles_dir(&shared.config_path),
+                        &cfg.effective_active_profile(),
+                    );
+                    sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
+                    show_toast(&mut toast, format!("已刷新插件列表 ({} 个)", resolved_cache.len()), 1300);
+                    last_render = now - Duration::from_secs(1);
                 }
                 HubCommand::PluginConnected {
                     app_id,
                     name,
+                    subtitle,
+                    accent,
                     shm_name,
+                    capabilities,
                     tx,
                 } => {
+                    plugins.insert(
+                        app_id.clone(),
+                        LivePlugin {
+                            tx: tx.clone(),
+                            meta: EphemeralPluginMeta {
+                                display_name: name,
+                                subtitle,
+                                accent,
+                                shm_name: shm_name.clone(),
+                                capabilities,
+                            },
+                        },
+                    );
+                    resolved_cache = refresh_resolved_and_sync(
+                        &shared,
+                        &plugins,
+                        &unread_badges,
+                        &mut spawned,
+                        &mut last_pushed_settings,
+                        false,
+                    );
+
+                    let cfg = shared.snapshot_config();
+                    let active_set = cfg.effective_active_profile();
+                    let effective_settings = resolved_cache
+                        .iter()
+                        .find(|p| p.id == app_id)
+                        .map(|p| p.effective_settings.clone())
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    last_pushed_settings.insert(app_id.clone(), (active_set.clone(), effective_settings.clone()));
+
                     let is_active = active_plugin_id.as_deref() == Some(app_id.as_str())
                         && state == PhoneState::AppActive;
                     let _ = tx.send(HubToPluginMessage::Welcome {
-                        protocol_version: 1,
+                        protocol_version: HUB_PROTOCOL_VERSION,
                         app_id: app_id.clone(),
                         active: is_active,
+                        profile_set: Some(active_set),
+                        profile: Some(effective_settings),
                     });
                     if is_active {
+                        sync_active_input_caps(&active_plugin_id, &resolved_cache, &mut poller);
                         let _ = tx.send(HubToPluginMessage::Lifecycle {
                             state: LifecycleState::Focus,
                         });
@@ -222,20 +392,16 @@ pub fn run_hub_loop(
                             plugin_shm.set_target(s);
                         }
                     }
-                    plugins.insert(
-                        app_id.clone(),
-                        LivePlugin {
-                            tx,
-                            shm_name,
-                            display_name: name,
-                        },
-                    );
+                    last_render = now - Duration::from_secs(1);
                     tracing::info!("plugin connected: {}", app_id);
                 }
                 HubCommand::PluginMessage { app_id, msg } => match msg {
                     PluginToHubMessage::Exit { reason } => {
                         tracing::info!("plugin {} requested exit: {:?}", app_id, reason);
-                        shared.music.release_audio_focus(&app_id);
+                        let keep_bg_audio = plugin_has_background_audio(&app_id, &plugins, &resolved_cache);
+                        if !keep_bg_audio {
+                            shared.music.release_audio_focus(&app_id);
+                        }
                         if active_plugin_id.as_deref() == Some(app_id.as_str()) {
                             if let Some(p) = plugins.get(&app_id) {
                                 let _ = p.tx.send(HubToPluginMessage::Lifecycle {
@@ -245,6 +411,7 @@ pub fn run_hub_loop(
                             active_plugin_id = None;
                             plugin_shm.close();
                             has_plugin_frame = false;
+                            poller.set_disable_hold_exit(false);
                             poller.reset_hold();
                             if state == PhoneState::AppActive {
                                 state = PhoneState::HubHome;
@@ -259,21 +426,66 @@ pub fn run_hub_loop(
                     PluginToHubMessage::Toast { text, duration_ms } => {
                         show_toast(&mut toast, text, duration_ms.unwrap_or(1400));
                     }
+                    PluginToHubMessage::Notification {
+                        title,
+                        body,
+                        badge_count,
+                        duration_ms,
+                        ..
+                    } => {
+                        let is_fg = active_plugin_id.as_deref() == Some(app_id.as_str())
+                            && state == PhoneState::AppActive;
+                        if let Some(n) = badge_count {
+                            if n == 0 {
+                                unread_badges.remove(&app_id);
+                            } else {
+                                unread_badges.insert(app_id.clone(), n);
+                            }
+                        } else if !is_fg {
+                            *unread_badges.entry(app_id.clone()).or_insert(0) += 1;
+                        }
+                        let banner = if body.trim().is_empty() {
+                            title
+                        } else {
+                            format!("{}: {}", title, body)
+                        };
+                        show_toast(&mut toast, banner, duration_ms.unwrap_or(2400));
+                        resolved_cache = refresh_resolved_and_sync(
+                            &shared,
+                            &plugins,
+                            &unread_badges,
+                            &mut spawned,
+                            &mut last_pushed_settings,
+                            false,
+                        );
+                        last_render = now - Duration::from_secs(1);
+                    }
                     PluginToHubMessage::Hello { .. } | PluginToHubMessage::Pong { .. } => {}
                 },
                 HubCommand::PluginDisconnected { app_id } => {
                     plugins.remove(&app_id);
+                    last_pushed_settings.remove(&app_id);
                     shared.music.release_audio_focus(&app_id);
                     tracing::info!("plugin disconnected: {}", app_id);
+                    resolved_cache = refresh_resolved_and_sync(
+                        &shared,
+                        &plugins,
+                        &unread_badges,
+                        &mut spawned,
+                        &mut last_pushed_settings,
+                        false,
+                    );
                     if active_plugin_id.as_deref() == Some(app_id.as_str()) && state == PhoneState::AppActive {
                         active_plugin_id = None;
                         plugin_shm.close();
                         has_plugin_frame = false;
+                        poller.set_disable_hold_exit(false);
                         poller.reset_hold();
                         state = PhoneState::HubHome;
                         view = HubView::Desktop;
                         show_toast(&mut toast, format!("插件 {} 已断开，已返回主界面", app_id), 1800);
                     }
+                    last_render = now - Duration::from_secs(1);
                 }
                 HubCommand::WebForceEnterHub => {
                     if state != PhoneState::HubHome && state != PhoneState::AppActive {
@@ -290,6 +502,7 @@ pub fn run_hub_loop(
                         &mut plugin_shm,
                         &mut has_plugin_frame,
                         &plugins,
+                        &resolved_cache,
                         &shared.music,
                         &mut poller,
                         false,
@@ -303,6 +516,7 @@ pub fn run_hub_loop(
                         &mut plugin_shm,
                         &mut has_plugin_frame,
                         &plugins,
+                        &resolved_cache,
                         &shared.music,
                         &mut poller,
                     );
@@ -311,21 +525,32 @@ pub fn run_hub_loop(
                     if app_id == "music" {
                         state = PhoneState::HubHome;
                         view = HubView::Music;
-                    } else {
+                    } else if let Some(entry) = resolved_cache
+                        .iter()
+                        .find(|p| p.id == app_id && p.enabled)
+                        .cloned()
+                    {
                         let cfg = shared.snapshot_config();
-                        if let Some(entry) = cfg.plugins.iter().find(|p| p.id == app_id && p.enabled) {
-                            launch_plugin(
-                                entry,
-                                cfg.server.port,
-                                &mut state,
-                                &mut active_plugin_id,
-                                &mut plugin_shm,
-                                &mut has_plugin_frame,
-                                &plugins,
-                                &mut spawned,
-                                &mut poller,
-                            );
-                        }
+                        unread_badges.remove(&entry.id);
+                        launch_plugin(
+                            &entry,
+                            cfg.server.port,
+                            &mut state,
+                            &mut active_plugin_id,
+                            &mut plugin_shm,
+                            &mut has_plugin_frame,
+                            &plugins,
+                            &mut spawned,
+                            &mut poller,
+                        );
+                        resolved_cache = refresh_resolved_and_sync(
+                            &shared,
+                            &plugins,
+                            &unread_badges,
+                            &mut spawned,
+                            &mut last_pushed_settings,
+                            false,
+                        );
                     }
                 }
             }
@@ -345,6 +570,7 @@ pub fn run_hub_loop(
                 active_plugin_id = None;
                 plugin_shm.close();
                 has_plugin_frame = false;
+                poller.set_disable_hold_exit(false);
                 poller.reset_hold();
                 if state == PhoneState::AppActive {
                     state = PhoneState::HubHome;
@@ -376,6 +602,7 @@ pub fn run_hub_loop(
                             &mut plugin_shm,
                             &mut has_plugin_frame,
                             &plugins,
+                            &resolved_cache,
                             &shared.music,
                             &mut poller,
                             &mut writer,
@@ -392,6 +619,7 @@ pub fn run_hub_loop(
                             &mut plugin_shm,
                             &mut has_plugin_frame,
                             &plugins,
+                            &resolved_cache,
                             &shared.music,
                             &mut poller,
                             &mut writer,
@@ -433,6 +661,7 @@ pub fn run_hub_loop(
                         &mut plugin_shm,
                         &mut has_plugin_frame,
                         &plugins,
+                        &resolved_cache,
                         &shared.music,
                         &mut poller,
                         true,
@@ -447,32 +676,40 @@ pub fn run_hub_loop(
                         &mut plugin_shm,
                         &mut has_plugin_frame,
                         &plugins,
+                        &resolved_cache,
                         &shared.music,
                         &mut poller,
                     );
                     show_toast(&mut toast, "已强制返回 Phone Hub 主界面".into(), 1500);
                     last_render = now - Duration::from_secs(1);
                 }
-                InputAction::Key { key, repeat } => match state {
+                InputAction::Key { key, phase } => match state {
                     PhoneState::AppActive => {
                         if let Some(ref app_id) = active_plugin_id {
                             if let Some(p) = plugins.get(app_id) {
-                                let _ = p.tx.send(HubToPluginMessage::Input {
-                                    key,
-                                    phase: if repeat { "repeat".into() } else { "press".into() },
-                                    repeat,
-                                });
+                                let wants_release = plugin_wants_key_release(app_id, &plugins, &resolved_cache);
+                                if phase != KeyPhase::Release || wants_release {
+                                    let _ = p.tx.send(HubToPluginMessage::Input {
+                                        key,
+                                        phase: phase.as_str().into(),
+                                        repeat: phase == KeyPhase::Repeat,
+                                    });
+                                }
                             }
                         }
                     }
                     PhoneState::HubHome => {
+                        if phase == KeyPhase::Release {
+                            continue;
+                        }
                         let cfg = shared.snapshot_config();
-                        let tiles = build_home_tiles(&cfg, &plugins);
+                        let tiles = build_home_tiles(&resolved_cache);
                         match view {
                             HubView::Desktop => {
-                                handle_desktop_key(
+                                let launched_id = handle_desktop_key(
                                     key,
                                     &cfg,
+                                    &resolved_cache,
                                     &tiles,
                                     &mut home_focus,
                                     &mut state,
@@ -488,6 +725,18 @@ pub fn run_hub_loop(
                                     &mut writer,
                                     now_ms,
                                 );
+                                if let Some(lid) = launched_id {
+                                    if unread_badges.remove(&lid).is_some() {
+                                        resolved_cache = refresh_resolved_and_sync(
+                                            &shared,
+                                            &plugins,
+                                            &unread_badges,
+                                            &mut spawned,
+                                            &mut last_pushed_settings,
+                                            false,
+                                        );
+                                    }
+                                }
                             }
                             HubView::Music => {
                                 handle_music_key(key, &mut view, &shared.music);
@@ -509,6 +758,7 @@ pub fn run_hub_loop(
         let hints = OverlayHints {
             toast: toast.as_ref().map(|(t, _)| t.clone()),
             hold_back_progress: hold_prog,
+            hold_exit_uses_rb: poller.hold_exit_uses_rb(),
         };
 
         match state {
@@ -529,8 +779,7 @@ pub fn run_hub_loop(
             }
             PhoneState::HubHome => {
                 if now.saturating_duration_since(last_render) >= Duration::from_millis(50) {
-                    let cfg = shared.snapshot_config();
-                    let tiles = build_home_tiles(&cfg, &plugins);
+                    let tiles = build_home_tiles(&resolved_cache);
                     if !tiles.is_empty() && home_focus >= tiles.len() {
                         home_focus = tiles.len() - 1;
                     }
@@ -573,12 +822,11 @@ pub fn run_hub_loop(
                         last_heartbeat = now;
                     }
                 } else if now.saturating_duration_since(last_render) >= Duration::from_millis(100) {
-                    let cfg = shared.snapshot_config();
                     let app_id = active_plugin_id.as_deref().unwrap_or("");
-                    let entry = cfg.plugins.iter().find(|p| p.id == app_id);
+                    let entry = resolved_cache.iter().find(|p| p.id == app_id);
                     let app_name = entry
                         .map(|e| e.name.as_str())
-                        .or_else(|| plugins.get(app_id).and_then(|p| p.display_name.as_deref()))
+                        .or_else(|| plugins.get(app_id).and_then(|p| p.meta.display_name.as_deref()))
                         .unwrap_or(app_id);
                     let accent = entry
                         .map(|e| parse_hex_color(&e.accent, [59, 130, 246]))
@@ -605,10 +853,15 @@ pub fn run_hub_loop(
                 let _ = cfg.save(&shared.config_path);
             }
             {
+                let cfg = shared.snapshot_config();
+                let active_profile = cfg.effective_active_profile();
+                let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&shared.config_path), &active_profile);
                 let mut st = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                 st.state = state;
                 st.view = view;
                 st.active_plugin_id = active_plugin_id.clone();
+                st.active_profile = active_profile;
+                st.profile_sets = profile_sets;
                 st.connected_plugins = plugins.keys().cloned().collect();
                 st.connected_plugins.sort();
             }
@@ -625,6 +878,95 @@ pub fn run_hub_loop(
     writer.publish_idle(0, 0);
 }
 
+fn refresh_resolved_and_sync(
+    shared: &HubShared,
+    live_plugins: &HashMap<String, LivePlugin>,
+    badges: &HashMap<String, u32>,
+    spawned: &mut HashMap<String, Child>,
+    last_pushed_settings: &mut HashMap<String, (String, serde_json::Value)>,
+    allow_autostart: bool,
+) -> Vec<ResolvedPlugin> {
+    let cfg = shared.snapshot_config();
+    let active_set = cfg.effective_active_profile();
+    let live_meta: HashMap<String, EphemeralPluginMeta> = live_plugins
+        .iter()
+        .map(|(k, v)| (k.clone(), v.meta.clone()))
+        .collect();
+    let resolved = resolve_all_plugins(&cfg, &shared.config_path, &live_meta, badges);
+    *shared
+        .resolved_plugins
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = resolved.clone();
+
+    // Hot-push `config_update` to connected plugins whose settings or profile set changed
+    for rp in &resolved {
+        if let Some(lp) = live_plugins.get(&rp.id) {
+            let key = (active_set.clone(), rp.effective_settings.clone());
+            if last_pushed_settings.get(&rp.id) != Some(&key) {
+                let _ = lp.tx.send(HubToPluginMessage::ConfigUpdate {
+                    profile_set: active_set.clone(),
+                    settings: rp.effective_settings.clone(),
+                });
+                last_pushed_settings.insert(rp.id.clone(), key);
+            }
+        }
+        // Autostart background plugins (e.g. notification mirror / background radio)
+        if allow_autostart
+            && rp.enabled
+            && rp.capabilities.autostart
+            && !rp.launch_cmd.trim().is_empty()
+            && !live_plugins.contains_key(&rp.id)
+            && !spawned.contains_key(&rp.id)
+        {
+            spawn_plugin_process(rp, cfg.server.port, &rp.shm_name, spawned);
+        }
+    }
+
+    resolved
+}
+
+fn sync_active_input_caps(
+    active_plugin_id: &Option<String>,
+    resolved: &[ResolvedPlugin],
+    poller: &mut InputPoller,
+) {
+    let disable = active_plugin_id
+        .as_deref()
+        .and_then(|id| resolved.iter().find(|p| p.id == id))
+        .is_some_and(|p| p.capabilities.disable_hold_exit);
+    poller.set_disable_hold_exit(disable);
+}
+
+fn plugin_has_background_audio(
+    app_id: &str,
+    plugins: &HashMap<String, LivePlugin>,
+    resolved: &[ResolvedPlugin],
+) -> bool {
+    let live_flag = plugins
+        .get(app_id)
+        .is_some_and(|p| p.meta.capabilities.background_audio);
+    let manifest_flag = resolved
+        .iter()
+        .find(|p| p.id == app_id)
+        .is_some_and(|p| p.capabilities.background_audio);
+    live_flag || manifest_flag
+}
+
+fn plugin_wants_key_release(
+    app_id: &str,
+    plugins: &HashMap<String, LivePlugin>,
+    resolved: &[ResolvedPlugin],
+) -> bool {
+    let live_flag = plugins
+        .get(app_id)
+        .is_some_and(|p| p.meta.capabilities.wants_key_release());
+    let manifest_flag = resolved
+        .iter()
+        .find(|p| p.id == app_id)
+        .is_some_and(|p| p.capabilities.wants_key_release());
+    live_flag || manifest_flag
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_phone_closed(
     state: &mut PhoneState,
@@ -633,13 +975,16 @@ fn handle_phone_closed(
     plugin_shm: &mut PluginShmReader,
     has_plugin_frame: &mut bool,
     plugins: &HashMap<String, LivePlugin>,
+    resolved: &[ResolvedPlugin],
     music: &MusicEngine,
     poller: &mut InputPoller,
     writer: &mut ShmWriter,
     now_ms: u64,
 ) {
     if let Some(app_id) = active_plugin_id.take() {
-        music.release_audio_focus(&app_id);
+        if !plugin_has_background_audio(&app_id, plugins, resolved) {
+            music.release_audio_focus(&app_id);
+        }
         if let Some(p) = plugins.get(&app_id) {
             let _ = p.tx.send(HubToPluginMessage::Lifecycle {
                 state: LifecycleState::Suspend,
@@ -650,6 +995,7 @@ fn handle_phone_closed(
     *grace_until = None;
     *has_plugin_frame = false;
     plugin_shm.close();
+    poller.set_disable_hold_exit(false);
     poller.reset_hold();
     writer.publish_idle(now_ms, FLAG_HUB_READY);
 }
@@ -662,12 +1008,15 @@ fn exit_to_native(
     plugin_shm: &mut PluginShmReader,
     has_plugin_frame: &mut bool,
     plugins: &HashMap<String, LivePlugin>,
+    resolved: &[ResolvedPlugin],
     music: &MusicEngine,
     poller: &mut InputPoller,
     with_grace: bool,
 ) {
     if let Some(app_id) = active_plugin_id.take() {
-        music.release_audio_focus(&app_id);
+        if !plugin_has_background_audio(&app_id, plugins, resolved) {
+            music.release_audio_focus(&app_id);
+        }
         if let Some(p) = plugins.get(&app_id) {
             let _ = p.tx.send(HubToPluginMessage::Lifecycle {
                 state: LifecycleState::Suspend,
@@ -677,6 +1026,7 @@ fn exit_to_native(
     *state = PhoneState::Native;
     *has_plugin_frame = false;
     plugin_shm.close();
+    poller.set_disable_hold_exit(false);
     poller.reset_hold();
     *grace_until = if with_grace {
         Some(Instant::now() + EXIT_GRACE_DURATION)
@@ -693,11 +1043,14 @@ fn exit_active_app_to_home(
     plugin_shm: &mut PluginShmReader,
     has_plugin_frame: &mut bool,
     plugins: &HashMap<String, LivePlugin>,
+    resolved: &[ResolvedPlugin],
     music: &MusicEngine,
     poller: &mut InputPoller,
 ) {
     if let Some(app_id) = active_plugin_id.take() {
-        music.release_audio_focus(&app_id);
+        if !plugin_has_background_audio(&app_id, plugins, resolved) {
+            music.release_audio_focus(&app_id);
+        }
         if let Some(p) = plugins.get(&app_id) {
             let _ = p.tx.send(HubToPluginMessage::Lifecycle {
                 state: LifecycleState::Blur,
@@ -706,6 +1059,7 @@ fn exit_active_app_to_home(
     }
     *has_plugin_frame = false;
     plugin_shm.close();
+    poller.set_disable_hold_exit(false);
     poller.reset_hold();
     *state = PhoneState::HubHome;
     *view = HubView::Desktop;
@@ -713,7 +1067,7 @@ fn exit_active_app_to_home(
 
 #[allow(clippy::too_many_arguments)]
 fn launch_plugin(
-    entry: &PluginEntry,
+    entry: &ResolvedPlugin,
     server_port: u16,
     state: &mut PhoneState,
     active_plugin_id: &mut Option<String>,
@@ -725,12 +1079,14 @@ fn launch_plugin(
 ) {
     let target_shm = plugins
         .get(&entry.id)
-        .and_then(|p| p.shm_name.clone())
-        .unwrap_or_else(|| entry.effective_shm_name());
+        .and_then(|p| p.meta.shm_name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| entry.shm_name.clone());
 
     *active_plugin_id = Some(entry.id.clone());
     *state = PhoneState::AppActive;
     *has_plugin_frame = false;
+    poller.set_disable_hold_exit(entry.capabilities.disable_hold_exit);
     poller.reset_hold();
     plugin_shm.set_target(&target_shm);
 
@@ -742,26 +1098,57 @@ fn launch_plugin(
     }
 
     if !entry.launch_cmd.trim().is_empty() && !spawned.contains_key(&entry.id) {
-        let ws_url = format!("ws://127.0.0.1:{}/ws", server_port);
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/C", entry.launch_cmd.trim()])
-            .env("LARP_PHONE_HUB_WS", ws_url)
-            .env("LARP_PHONE_APP_ID", &entry.id)
-            .env("LARP_PHONE_APP_SHM", &target_shm)
-            .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
-            .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        if let Ok(child) = cmd.spawn() {
-            spawned.insert(entry.id.clone(), child);
-            tracing::info!("spawned plugin process for {}", entry.id);
-        } else {
-            tracing::warn!("failed to spawn launch_cmd for plugin {}", entry.id);
-        }
+        spawn_plugin_process(entry, server_port, &target_shm, spawned);
+    }
+}
+
+fn spawn_plugin_process(
+    entry: &ResolvedPlugin,
+    server_port: u16,
+    target_shm: &str,
+    spawned: &mut HashMap<String, Child>,
+) {
+    let raw_cmd = entry.launch_cmd.trim();
+    if raw_cmd.is_empty() {
+        return;
+    }
+    let ws_url = format!("ws://127.0.0.1:{}/ws", server_port);
+
+    let mut cmd = if !entry.launch_args.is_empty() || Path::new(raw_cmd).is_file() {
+        let mut c = Command::new(raw_cmd);
+        c.args(&entry.launch_args);
+        c
+    } else {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/C", raw_cmd]);
+        c
+    };
+
+    if !entry.launch_cwd.trim().is_empty() && Path::new(entry.launch_cwd.trim()).is_dir() {
+        cmd.current_dir(entry.launch_cwd.trim());
+    }
+
+    cmd.env("LARP_PHONE_HUB_WS", ws_url)
+        .env("LARP_PHONE_APP_ID", &entry.id)
+        .env("LARP_PHONE_APP_SHM", target_shm)
+        .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+    if let Some(ref prof_path) = entry.profile_path {
+        cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    if let Ok(child) = cmd.spawn() {
+        spawned.insert(entry.id.clone(), child);
+        tracing::info!("spawned plugin process for {}", entry.id);
+    } else {
+        tracing::warn!("failed to spawn launch_cmd for plugin {}: {}", entry.id, raw_cmd);
     }
 }
 
@@ -769,6 +1156,7 @@ fn launch_plugin(
 fn handle_desktop_key(
     key: LogicalKey,
     cfg: &HubConfig,
+    resolved: &[ResolvedPlugin],
     tiles: &[HomeAppTile],
     focus: &mut usize,
     state: &mut PhoneState,
@@ -783,7 +1171,7 @@ fn handle_desktop_key(
     poller: &mut InputPoller,
     writer: &mut ShmWriter,
     now_ms: u64,
-) {
+) -> Option<String> {
     let n = tiles.len();
     match key {
         LogicalKey::Left => {
@@ -814,7 +1202,7 @@ fn handle_desktop_key(
             if let Some(tile) = tiles.get(*focus) {
                 if tile.is_music {
                     *view = HubView::Music;
-                } else if let Some(entry) = cfg.plugins.iter().find(|p| p.id == tile.id && p.enabled) {
+                } else if let Some(entry) = resolved.iter().find(|p| p.id == tile.id && p.enabled) {
                     launch_plugin(
                         entry,
                         cfg.server.port,
@@ -826,6 +1214,7 @@ fn handle_desktop_key(
                         spawned,
                         poller,
                     );
+                    return Some(entry.id.clone());
                 }
             }
         }
@@ -837,6 +1226,7 @@ fn handle_desktop_key(
                 plugin_shm,
                 has_plugin_frame,
                 plugins,
+                resolved,
                 music,
                 poller,
                 true,
@@ -850,6 +1240,7 @@ fn handle_desktop_key(
             music.next();
         }
     }
+    None
 }
 
 fn handle_music_key(key: LogicalKey, view: &mut HubView, music: &MusicEngine) {
@@ -865,7 +1256,7 @@ fn handle_music_key(key: LogicalKey, view: &mut HubView, music: &MusicEngine) {
     }
 }
 
-fn build_home_tiles(cfg: &HubConfig, live: &HashMap<String, LivePlugin>) -> Vec<HomeAppTile> {
+fn build_home_tiles(resolved: &[ResolvedPlugin]) -> Vec<HomeAppTile> {
     let mut tiles = vec![HomeAppTile {
         id: "music".into(),
         name: "音乐".into(),
@@ -874,8 +1265,9 @@ fn build_home_tiles(cfg: &HubConfig, live: &HashMap<String, LivePlugin>) -> Vec<
         icon_path: String::new(),
         connected: true,
         is_music: true,
+        badge_count: 0,
     }];
-    for p in &cfg.plugins {
+    for p in resolved {
         if !p.enabled {
             continue;
         }
@@ -885,8 +1277,9 @@ fn build_home_tiles(cfg: &HubConfig, live: &HashMap<String, LivePlugin>) -> Vec<
             subtitle: p.subtitle.clone(),
             accent: parse_hex_color(&p.accent, [59, 130, 246]),
             icon_path: p.icon_path.clone(),
-            connected: live.contains_key(&p.id),
+            connected: p.connected,
             is_music: false,
+            badge_count: p.badge_count,
         });
     }
     tiles
@@ -897,7 +1290,6 @@ fn current_clock_hhmm() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // Local UTC+8 fallback-free Windows local time via GetLocalTime
     #[repr(C)]
     #[derive(Default)]
     struct SystemTimeWin {

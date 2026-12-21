@@ -1,20 +1,26 @@
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
-use crate::config::HubConfig;
+use crate::config::{HubConfig, PluginManifest, PluginProfile};
 use crate::hub::{HubCommand, HubShared};
+use crate::plugins::{
+    create_link_plugin, fetch_registry, install_lpp_bytes, install_lpp_from_path_or_url,
+    list_profile_sets, remove_installed_plugin, validate_profile_set,
+};
 use crate::protocol::{HubToPluginMessage, PluginToHubMessage};
 
 const WEBUI_HTML: &str = include_str!("webui.html");
+const MAX_LPP_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn build_router(shared: Arc<HubShared>) -> Router {
     Router::new()
@@ -22,6 +28,19 @@ pub fn build_router(shared: Arc<HubShared>) -> Router {
         .route("/ws", get(ws_upgrade))
         .route("/api/status", get(api_status))
         .route("/api/config", get(api_get_config).post(api_save_config))
+        .route("/api/plugins", get(api_list_plugins))
+        .route("/api/plugins/rescan", post(api_plugins_rescan))
+        .route(
+            "/api/plugins/install-lpp",
+            post(api_plugins_install_lpp).layer(DefaultBodyLimit::max(MAX_LPP_UPLOAD_BYTES)),
+        )
+        .route("/api/plugins/install-url", post(api_plugins_install_url))
+        .route("/api/plugins/link", post(api_plugins_link))
+        .route("/api/plugins/{id}", delete(api_plugins_remove))
+        .route("/api/plugins/{id}/remove", post(api_plugins_remove))
+        .route("/api/plugins/{id}/profile", post(api_plugin_save_profile))
+        .route("/api/profiles/switch", post(api_profiles_switch))
+        .route("/api/registry", get(api_registry))
         .route("/api/music/toggle", post(api_music_toggle))
         .route("/api/music/next", post(api_music_next))
         .route("/api/music/prev", post(api_music_prev))
@@ -51,8 +70,218 @@ async fn api_save_config(
     State(shared): State<Arc<HubShared>>,
     Json(cfg): Json<HubConfig>,
 ) -> impl IntoResponse {
-    let _ = shared.cmd_tx.send(HubCommand::UpdateConfig(cfg.clone()));
+    let _ = shared.cmd_tx.send(HubCommand::UpdateConfig(cfg));
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_list_plugins(State(shared): State<Arc<HubShared>>) -> impl IntoResponse {
+    let cfg = shared.snapshot_config();
+    let plugins_dir = cfg.resolve_plugins_dir(&shared.config_path);
+    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+    let active_profile = cfg.effective_active_profile();
+    let profile_sets = list_profile_sets(&profiles_dir, &active_profile);
+    let plugins = shared.snapshot_resolved_plugins();
+    Json(serde_json::json!({
+        "active_profile": active_profile,
+        "profile_sets": profile_sets,
+        "plugins_dir": plugins_dir.to_string_lossy(),
+        "profiles_dir": profiles_dir.to_string_lossy(),
+        "plugins": plugins,
+    }))
+}
+
+async fn api_plugins_rescan(State(shared): State<Arc<HubShared>>) -> impl IntoResponse {
+    let _ = shared.cmd_tx.send(HubCommand::RescanPlugins);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_plugins_install_lpp(
+    State(shared): State<Arc<HubShared>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if body.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "上传的安装包为空" })),
+        );
+    }
+    let cfg = shared.snapshot_config();
+    let plugins_dir = cfg.resolve_plugins_dir(&shared.config_path);
+    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+    let active_profile = cfg.effective_active_profile();
+
+    let res = tokio::task::spawn_blocking(move || {
+        install_lpp_bytes(&body, &plugins_dir, &profiles_dir, &active_profile)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(manifest)) => {
+            let _ = shared.cmd_tx.send(HubCommand::RescanPlugins);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "manifest": manifest })),
+            )
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("安装任务异常: {err}") })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallUrlReq {
+    url: String,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+async fn api_plugins_install_url(
+    State(shared): State<Arc<HubShared>>,
+    Json(req): Json<InstallUrlReq>,
+) -> impl IntoResponse {
+    let cfg = shared.snapshot_config();
+    let plugins_dir = cfg.resolve_plugins_dir(&shared.config_path);
+    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+    let active_profile = cfg.effective_active_profile();
+
+    let res = tokio::task::spawn_blocking(move || {
+        install_lpp_from_path_or_url(
+            &req.url,
+            &plugins_dir,
+            &profiles_dir,
+            &active_profile,
+            req.sha256.as_deref(),
+        )
+    })
+    .await;
+
+    match res {
+        Ok(Ok(manifest)) => {
+            let _ = shared.cmd_tx.send(HubCommand::RescanPlugins);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "manifest": manifest })),
+            )
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("安装任务异常: {err}") })),
+        ),
+    }
+}
+
+async fn api_plugins_link(
+    State(shared): State<Arc<HubShared>>,
+    Json(manifest): Json<PluginManifest>,
+) -> impl IntoResponse {
+    let cfg = shared.snapshot_config();
+    let plugins_dir = cfg.resolve_plugins_dir(&shared.config_path);
+    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+    let active_profile = cfg.effective_active_profile();
+
+    match create_link_plugin(&plugins_dir, &profiles_dir, &active_profile, manifest) {
+        Ok(saved) => {
+            let _ = shared.cmd_tx.send(HubCommand::RescanPlugins);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "manifest": saved })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+async fn api_plugins_remove(
+    State(shared): State<Arc<HubShared>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let cfg = shared.snapshot_config();
+    let plugins_dir = cfg.resolve_plugins_dir(&shared.config_path);
+    match remove_installed_plugin(&plugins_dir, &id) {
+        Ok(()) => {
+            let _ = shared.cmd_tx.send(HubCommand::RescanPlugins);
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+async fn api_plugin_save_profile(
+    State(shared): State<Arc<HubShared>>,
+    Path(id): Path<String>,
+    Json(profile): Json<PluginProfile>,
+) -> impl IntoResponse {
+    let clean_id = id.trim().to_string();
+    if clean_id.is_empty() || clean_id == "music" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "非法插件 ID" })),
+        );
+    }
+    let _ = shared.cmd_tx.send(HubCommand::UpdatePluginProfile {
+        app_id: clean_id,
+        profile,
+    });
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SwitchProfileReq {
+    profile_set: String,
+}
+
+async fn api_profiles_switch(
+    State(shared): State<Arc<HubShared>>,
+    Json(req): Json<SwitchProfileReq>,
+) -> impl IntoResponse {
+    match validate_profile_set(&req.profile_set) {
+        Ok(clean) => {
+            let _ = shared.cmd_tx.send(HubCommand::SwitchProfileSet(clean.clone()));
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "active_profile": clean })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+async fn api_registry(State(shared): State<Arc<HubShared>>) -> impl IntoResponse {
+    let url = shared.snapshot_config().registry_url;
+    let res = tokio::task::spawn_blocking(move || fetch_registry(&url)).await;
+    match res {
+        Ok(Ok(entries)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "entries": entries })),
+        ),
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err, "entries": [] })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("{err}"), "entries": [] })),
+        ),
+    }
 }
 
 async fn api_music_toggle(State(shared): State<Arc<HubShared>>) -> impl IntoResponse {
@@ -150,18 +379,37 @@ async fn handle_plugin_socket(socket: WebSocket, shared: Arc<HubShared>) {
                     PluginToHubMessage::Hello {
                         app_id,
                         name,
+                        subtitle,
+                        accent,
                         shm_name,
+                        disable_hold_exit,
+                        background_audio,
+                        key_release,
+                        capabilities,
                         ..
                     } => {
                         let clean_id = app_id.trim().to_string();
                         if clean_id.is_empty() {
                             continue;
                         }
+                        let mut caps = capabilities.unwrap_or_default();
+                        if let Some(v) = disable_hold_exit {
+                            caps.disable_hold_exit |= v;
+                        }
+                        if let Some(v) = background_audio {
+                            caps.background_audio |= v;
+                        }
+                        if let Some(v) = key_release {
+                            caps.key_release |= v;
+                        }
                         registered_id = Some(clean_id.clone());
                         let _ = shared.cmd_tx.send(HubCommand::PluginConnected {
                             app_id: clean_id,
                             name,
+                            subtitle,
+                            accent,
                             shm_name,
+                            capabilities: caps,
                             tx: out_tx.clone(),
                         });
                     }

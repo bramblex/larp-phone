@@ -36,11 +36,28 @@ const REPEAT_INITIAL: Duration = Duration::from_millis(360);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(130);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyPhase {
+    Press,
+    Repeat,
+    Release,
+}
+
+impl KeyPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeyPhase::Press => "press",
+            KeyPhase::Repeat => "repeat",
+            KeyPhase::Release => "release",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputAction {
     EnterHub,
     ExitToNative,
     ForceExitApp,
-    Key { key: LogicalKey, repeat: bool },
+    Key { key: LogicalKey, phase: KeyPhase },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +71,9 @@ pub enum InputMode {
 pub struct InputPoller {
     prev_mask: u32,
     repeat_due: HashMap<u32, Instant>,
-    b_down_since: Option<Instant>,
-    b_hold_triggered: bool,
+    hold_down_since: Option<Instant>,
+    hold_triggered: bool,
+    disable_hold_exit: bool,
     dinput_profiles: Vec<(u32, bool)>,
     last_caps_scan: Instant,
     always_allow_keyboard: bool,
@@ -67,8 +85,9 @@ impl InputPoller {
         Self {
             prev_mask: 0,
             repeat_due: HashMap::new(),
-            b_down_since: None,
-            b_hold_triggered: false,
+            hold_down_since: None,
+            hold_triggered: false,
+            disable_hold_exit: false,
             dinput_profiles: Vec::new(),
             last_caps_scan: Instant::now() - Duration::from_secs(10),
             always_allow_keyboard,
@@ -81,10 +100,23 @@ impl InputPoller {
         self.game_pid = pid;
     }
 
-    /// Returns progress in `0.0..=1.0` if user is holding B/Backspace inside an active plugin.
+    /// When `true` (action games / emulators), `B / Backspace` is forwarded immediately with
+    /// press & release phases, and the unconditional force-exit escape hatch moves to `Hold RB / E`.
+    pub fn set_disable_hold_exit(&mut self, disable: bool) {
+        if self.disable_hold_exit != disable {
+            self.disable_hold_exit = disable;
+            self.reset_hold();
+        }
+    }
+
+    pub fn hold_exit_uses_rb(&self) -> bool {
+        self.disable_hold_exit
+    }
+
+    /// Returns progress in `0.0..=1.0` if user is holding the force-exit key inside an active plugin.
     pub fn hold_back_progress(&self, now: Instant) -> Option<f32> {
-        let since = self.b_down_since?;
-        if self.b_hold_triggered {
+        let since = self.hold_down_since?;
+        if self.hold_triggered {
             return None;
         }
         let elapsed = now.saturating_duration_since(since);
@@ -97,8 +129,8 @@ impl InputPoller {
     }
 
     pub fn reset_hold(&mut self) {
-        self.b_down_since = None;
-        self.b_hold_triggered = false;
+        self.hold_down_since = None;
+        self.hold_triggered = false;
         self.repeat_due.clear();
     }
 
@@ -137,48 +169,84 @@ impl InputPoller {
                     return actions;
                 }
 
-                // Back / B handling:
-                // - In AppActive: hold >= 550ms -> ForceExitApp; short press (<550ms) -> LogicalKey::Back on release.
+                // Force-exit & Back handling:
+                // - In AppActive with `disable_hold_exit == false`:
+                //     Hold B / Backspace >= 550ms -> ForceExitApp; short press -> LogicalKey::Back on release.
+                // - In AppActive with `disable_hold_exit == true` (game / emulator mode):
+                //     Hold RB / E >= 550ms -> ForceExitApp; B / Backspace forwards immediately (Press + Release).
                 // - In HubHome: instant press -> LogicalKey::Back.
                 let b_now = (mask & BIT_BACK) != 0;
                 let b_prev = (prev & BIT_BACK) != 0;
+                let rb_now = (mask & BIT_RB) != 0;
+                let rb_prev = (prev & BIT_RB) != 0;
+
                 if mode == InputMode::AppActive {
-                    if b_now && !b_prev {
-                        self.b_down_since = Some(now);
-                        self.b_hold_triggered = false;
+                    if self.disable_hold_exit {
+                        if rb_now && !rb_prev {
+                            self.hold_down_since = Some(now);
+                            self.hold_triggered = false;
+                        } else if rb_now {
+                            if let Some(since) = self.hold_down_since {
+                                if !self.hold_triggered && now.saturating_duration_since(since) >= HOLD_BACK_THRESHOLD {
+                                    self.hold_triggered = true;
+                                    self.hold_down_since = None;
+                                    self.repeat_due.clear();
+                                    actions.push(InputAction::ForceExitApp);
+                                    return actions;
+                                }
+                            }
+                        } else if !rb_now && rb_prev {
+                            self.hold_down_since = None;
+                            self.hold_triggered = false;
+                        }
+
+                        if b_now && !b_prev {
+                            actions.push(InputAction::Key {
+                                key: LogicalKey::Back,
+                                phase: KeyPhase::Press,
+                            });
+                        } else if !b_now && b_prev {
+                            actions.push(InputAction::Key {
+                                key: LogicalKey::Back,
+                                phase: KeyPhase::Release,
+                            });
+                        }
+                    } else if b_now && !b_prev {
+                        self.hold_down_since = Some(now);
+                        self.hold_triggered = false;
                     } else if b_now {
-                        if let Some(since) = self.b_down_since {
-                            if !self.b_hold_triggered && now.saturating_duration_since(since) >= HOLD_BACK_THRESHOLD {
-                                self.b_hold_triggered = true;
-                                self.b_down_since = None;
+                        if let Some(since) = self.hold_down_since {
+                            if !self.hold_triggered && now.saturating_duration_since(since) >= HOLD_BACK_THRESHOLD {
+                                self.hold_triggered = true;
+                                self.hold_down_since = None;
                                 self.repeat_due.clear();
                                 actions.push(InputAction::ForceExitApp);
                                 return actions;
                             }
                         }
                     } else if !b_now && b_prev {
-                        let was_triggered = self.b_hold_triggered;
-                        let had_down = self.b_down_since.take().is_some();
-                        self.b_hold_triggered = false;
+                        let was_triggered = self.hold_triggered;
+                        let had_down = self.hold_down_since.take().is_some();
+                        self.hold_triggered = false;
                         if had_down && !was_triggered {
                             actions.push(InputAction::Key {
                                 key: LogicalKey::Back,
-                                repeat: false,
+                                phase: KeyPhase::Press,
                             });
                         }
                     }
                 } else {
-                    self.b_down_since = None;
-                    self.b_hold_triggered = false;
+                    self.hold_down_since = None;
+                    self.hold_triggered = false;
                     if b_now && !b_prev {
                         actions.push(InputAction::Key {
                             key: LogicalKey::Back,
-                            repeat: false,
+                            phase: KeyPhase::Press,
                         });
                     }
                 }
 
-                // Other 7 logical keys (RB is intentionally NOT forwarded to apps)
+                // Other 7 logical keys (RB is never forwarded to apps)
                 const BINDINGS: [(u32, LogicalKey, bool); 7] = [
                     (BIT_UP, LogicalKey::Up, true),
                     (BIT_DOWN, LogicalKey::Down, true),
@@ -193,17 +261,29 @@ impl InputPoller {
                     let pressed = (mask & bit) != 0;
                     let was = (prev & bit) != 0;
                     if pressed && !was {
-                        actions.push(InputAction::Key { key, repeat: false });
+                        actions.push(InputAction::Key {
+                            key,
+                            phase: KeyPhase::Press,
+                        });
                         if repeatable {
                             self.repeat_due.insert(bit, now + REPEAT_INITIAL);
                         }
                     } else if pressed && repeatable {
                         if let Some(due) = self.repeat_due.get(&bit).copied() {
                             if now >= due {
-                                actions.push(InputAction::Key { key, repeat: true });
+                                actions.push(InputAction::Key {
+                                    key,
+                                    phase: KeyPhase::Repeat,
+                                });
                                 self.repeat_due.insert(bit, now + REPEAT_INTERVAL);
                             }
                         }
+                    } else if !pressed && was {
+                        self.repeat_due.remove(&bit);
+                        actions.push(InputAction::Key {
+                            key,
+                            phase: KeyPhase::Release,
+                        });
                     } else {
                         self.repeat_due.remove(&bit);
                     }
@@ -391,12 +471,44 @@ mod tests {
             rel,
             vec![InputAction::Key {
                 key: LogicalKey::Back,
-                repeat: false
+                phase: KeyPhase::Press,
             }]
         );
 
         // RB in AppActive must NOT be forwarded
         let rb = poller.process_mask(InputMode::AppActive, BIT_RB, t0 + Duration::from_millis(200));
         assert!(rb.is_empty());
+    }
+
+    #[test]
+    fn disable_hold_exit_forwards_b_immediately_with_release_and_uses_hold_rb() {
+        let mut poller = InputPoller::new(true, None);
+        poller.set_disable_hold_exit(true);
+        let t0 = Instant::now();
+
+        // Press B immediately emits Press; holding B does NOT force-exit
+        let p = poller.process_mask(InputMode::AppActive, BIT_BACK, t0);
+        assert_eq!(
+            p,
+            vec![InputAction::Key {
+                key: LogicalKey::Back,
+                phase: KeyPhase::Press,
+            }]
+        );
+        let held = poller.process_mask(InputMode::AppActive, BIT_BACK, t0 + Duration::from_millis(700));
+        assert!(held.is_empty());
+        let rel = poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(750));
+        assert_eq!(
+            rel,
+            vec![InputAction::Key {
+                key: LogicalKey::Back,
+                phase: KeyPhase::Release,
+            }]
+        );
+
+        // Hold RB >= 550ms force exits
+        assert!(poller.process_mask(InputMode::AppActive, BIT_RB, t0 + Duration::from_millis(800)).is_empty());
+        let exit = poller.process_mask(InputMode::AppActive, BIT_RB, t0 + Duration::from_millis(1400));
+        assert_eq!(exit, vec![InputAction::ForceExitApp]);
     }
 }

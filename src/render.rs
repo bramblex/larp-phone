@@ -17,12 +17,14 @@ pub struct HomeAppTile {
     pub icon_path: String,
     pub connected: bool,
     pub is_music: bool,
+    pub badge_count: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct OverlayHints {
     pub toast: Option<String>,
     pub hold_back_progress: Option<f32>,
+    pub hold_exit_uses_rb: bool,
 }
 
 struct CachedIcon {
@@ -75,17 +77,33 @@ impl PhoneRenderer {
             456,
         );
 
-        // App grid (2 columns)
+        // App grid (2 columns x 3 rows per page; auto-pages when > 6 tiles)
         let card_w = 216;
         let card_h = 166;
         let gap_x = 24;
         let gap_y = 20;
         let start_x = 28;
         let start_y = 148;
+        let per_page = 6usize;
+        let page = focus_idx / per_page;
+        let page_start = page * per_page;
+        let total_pages = tiles.len().div_ceil(per_page).max(1);
+        if total_pages > 1 {
+            self.draw_text(
+                buf,
+                408,
+                78,
+                &format!("第 {}/{} 页", page + 1, total_pages),
+                15.0,
+                Rgba(148, 163, 192, 255),
+                84,
+            );
+        }
 
-        for (idx, tile) in tiles.iter().enumerate().take(6) {
-            let col = idx % 2;
-            let row = idx / 2;
+        for (slot, tile) in tiles.iter().skip(page_start).take(per_page).enumerate() {
+            let idx = page_start + slot;
+            let col = slot % 2;
+            let row = slot / 2;
             let x = start_x + col * (card_w + gap_x);
             let y = start_y + row * (card_h + gap_y);
             let focused = idx == focus_idx;
@@ -141,8 +159,18 @@ impl PhoneRenderer {
                 self.draw_text(buf, icon_x + 18, icon_y + 15, &label, 30.0, Rgba(255, 255, 255, 255), 40);
             }
 
-            // Status dot (music playing / plugin connected)
-            if (tile.is_music && music.playing) || (!tile.is_music && tile.connected) {
+            // Status dot or unread notification badge
+            if tile.badge_count > 0 {
+                let bx = x + card_w - 38;
+                let by = y + 12;
+                self.fill_rounded_rect(buf, bx, by, 28, 22, 11, Rgba(239, 68, 68, 255));
+                let badge_txt = if tile.badge_count > 99 {
+                    "99+".to_string()
+                } else {
+                    tile.badge_count.to_string()
+                };
+                self.draw_text(buf, bx + 6, by + 3, &badge_txt, 13.0, Rgba(255, 255, 255, 255), 22);
+            } else if (tile.is_music && music.playing) || (!tile.is_music && tile.connected) {
                 self.fill_circle(buf, x + card_w - 22, y + 24, 6, Rgba(34, 215, 110, 255));
             }
 
@@ -424,11 +452,16 @@ impl PhoneRenderer {
             if fill_w > 4 {
                 self.fill_rounded_rect(buf, 58, y + 32, fill_w, 6, 3, Rgba(245, 92, 92, 255));
             }
+            let hold_msg = if hints.hold_exit_uses_rb {
+                "继续按住 RB / E 返回 Phone Hub..."
+            } else {
+                "继续按住 B / Backspace 返回 Phone Hub..."
+            };
             self.draw_text(
                 buf,
                 64,
                 y + 8,
-                "继续按住 B / Backspace 返回 Phone Hub...",
+                hold_msg,
                 15.0,
                 Rgba(255, 230, 230, 255),
                 388,

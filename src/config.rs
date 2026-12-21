@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::protocol::PluginCapabilities;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default = "default_port")]
@@ -53,14 +55,31 @@ fn default_music_volume() -> u8 {
     25
 }
 
-fn default_enabled() -> bool {
+pub fn default_enabled() -> bool {
     true
 }
 
-fn default_accent() -> String {
+pub fn default_accent() -> String {
     "#3b82f6".to_string()
 }
 
+pub fn default_active_profile() -> String {
+    "default".to_string()
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+fn default_plugin_version() -> String {
+    "0.1.0".to_string()
+}
+
+fn default_min_hub_protocol() -> u32 {
+    1
+}
+
+/// Legacy inline plugin entry in `phone-hub.json` (still supported for backward compatibility).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginEntry {
     pub id: String,
@@ -89,12 +108,168 @@ impl PluginEntry {
     }
 }
 
+/// Process launch specification inside `plugins/<id>/plugin.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PluginEntrySpec {
+    #[serde(default)]
+    pub cmd: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: String,
+}
+
+/// Supported schema-driven WebUI field types for plugin profiles.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingFieldType {
+    #[default]
+    String,
+    Number,
+    Bool,
+    Select,
+    Path,
+    Secret,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SettingSchemaField {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type", default)]
+    pub field_type: SettingFieldType,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default: serde_json::Value,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+}
+
+/// Read-only static manifest stored at `plugins/<id>/plugin.json` (or `.lpp` archive root).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginManifest {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub id: String,
+    #[serde(default = "default_plugin_version")]
+    pub version: String,
+    #[serde(default = "default_min_hub_protocol")]
+    pub min_hub_protocol: u32,
+    pub name: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub shm_name: String,
+    #[serde(default)]
+    pub entry: PluginEntrySpec,
+    #[serde(default)]
+    pub capabilities: PluginCapabilities,
+    #[serde(default)]
+    pub settings_schema: Vec<SettingSchemaField>,
+}
+
+impl PluginManifest {
+    pub fn effective_shm_name(&self) -> String {
+        if !self.shm_name.trim().is_empty() {
+            self.shm_name.trim().to_string()
+        } else {
+            format!(r"Local\LarpPhoneApp_{}", self.id)
+        }
+    }
+}
+
+/// Writable per-plugin user profile persisted at `profiles/<active_profile>/<id>.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginProfile {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_cmd_override: Option<String>,
+    #[serde(default)]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for PluginProfile {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sort_order: 0,
+            name_override: None,
+            subtitle_override: None,
+            accent_override: None,
+            launch_cmd_override: None,
+            settings: serde_json::Map::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSource {
+    Installed,
+    LegacyConfig,
+    Ephemeral,
+}
+
+/// Unified runtime descriptor merging static manifest / legacy entry / ephemeral WS attach + user profile.
+#[derive(Clone, Debug, Serialize)]
+pub struct ResolvedPlugin {
+    pub id: String,
+    pub source: PluginSource,
+    pub version: String,
+    pub name: String,
+    pub subtitle: String,
+    pub accent: String,
+    pub icon_path: String,
+    pub shm_name: String,
+    pub launch_cmd: String,
+    pub launch_args: Vec<String>,
+    pub launch_cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_path: Option<String>,
+    pub enabled: bool,
+    pub sort_order: i32,
+    pub capabilities: PluginCapabilities,
+    pub settings_schema: Vec<SettingSchemaField>,
+    pub profile: PluginProfile,
+    pub effective_settings: serde_json::Value,
+    pub connected: bool,
+    pub badge_count: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HubConfig {
     #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub music: MusicConfig,
+    #[serde(default = "default_active_profile")]
+    pub active_profile: String,
+    #[serde(default)]
+    pub plugins_dir: String,
+    #[serde(default)]
+    pub profiles_dir: String,
+    #[serde(default)]
+    pub registry_url: String,
     #[serde(default)]
     pub plugins: Vec<PluginEntry>,
 }
@@ -104,12 +279,45 @@ impl Default for HubConfig {
         Self {
             server: ServerConfig::default(),
             music: MusicConfig::default(),
+            active_profile: default_active_profile(),
+            plugins_dir: String::new(),
+            profiles_dir: String::new(),
+            registry_url: String::new(),
             plugins: Vec::new(),
         }
     }
 }
 
 impl HubConfig {
+    pub fn resolve_plugins_dir(&self, config_path: &Path) -> PathBuf {
+        let base = config_base_dir(config_path);
+        if self.plugins_dir.trim().is_empty() {
+            base.join("plugins")
+        } else {
+            let p = PathBuf::from(self.plugins_dir.trim());
+            if p.is_absolute() { p } else { base.join(p) }
+        }
+    }
+
+    pub fn resolve_profiles_dir(&self, config_path: &Path) -> PathBuf {
+        let base = config_base_dir(config_path);
+        if self.profiles_dir.trim().is_empty() {
+            base.join("profiles")
+        } else {
+            let p = PathBuf::from(self.profiles_dir.trim());
+            if p.is_absolute() { p } else { base.join(p) }
+        }
+    }
+
+    pub fn effective_active_profile(&self) -> String {
+        let s = self.active_profile.trim();
+        if s.is_empty() {
+            default_active_profile()
+        } else {
+            s.to_string()
+        }
+    }
+
     pub fn load_or_default(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
@@ -155,6 +363,9 @@ impl HubConfig {
                     }
                 }
             }
+            if cfg.active_profile.trim().is_empty() {
+                cfg.active_profile = default_active_profile();
+            }
             cfg.music.volume = cfg.music.volume.min(100);
             return cfg;
         }
@@ -163,7 +374,9 @@ impl HubConfig {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
         }
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -171,6 +384,13 @@ impl HubConfig {
         fs::write(&tmp, format!("{body}\n"))?;
         fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+fn config_base_dir(config_path: &Path) -> PathBuf {
+    match config_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     }
 }
 

@@ -9,11 +9,11 @@ pub const LPS1_MAGIC: [u8; 4] = *b"LPS1";
 pub const LPS1_VERSION: u32 = 1;
 pub const LPST_MAGIC: [u8; 4] = *b"LPST";
 pub const LPST_VERSION: u32 = 1;
+pub const HUB_PROTOCOL_VERSION: u32 = 1;
 
 pub const PIXEL_FORMAT_RGBA8: u32 = 0;
 pub const PIXEL_FORMAT_BGRA8: u32 = 1;
 
-#[allow(dead_code)]
 pub const FLAG_KEEP_ALIVE_ALWAYS: u32 = 1 << 0;
 pub const FLAG_FLIP_Y: u32 = 1 << 1;
 pub const FLAG_HIJACK_INPUT: u32 = 1 << 2;
@@ -96,6 +96,38 @@ impl LpstStatus {
     }
 }
 
+/// Optional plugin capabilities declared via `plugin.json` manifest or WS `hello`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCapabilities {
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub background_audio: bool,
+    #[serde(default)]
+    pub disable_hold_exit: bool,
+    #[serde(default)]
+    pub key_release: bool,
+    #[serde(default)]
+    pub notifications: bool,
+}
+
+impl PluginCapabilities {
+    /// Returns true if this plugin expects `"release"` input phases (action games / emulators).
+    pub fn wants_key_release(&self) -> bool {
+        self.key_release || self.disable_hold_exit
+    }
+
+    pub fn merge_with(self, other: Self) -> Self {
+        Self {
+            autostart: self.autostart || other.autostart,
+            background_audio: self.background_audio || other.background_audio,
+            disable_hold_exit: self.disable_hold_exit || other.disable_hold_exit,
+            key_release: self.key_release || other.key_release,
+            notifications: self.notifications || other.notifications,
+        }
+    }
+}
+
 /// The 8 standardized logical keys forwarded to plugins (system keys are never forwarded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,6 +166,10 @@ pub enum HubToPluginMessage {
         protocol_version: u32,
         app_id: String,
         active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_set: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<serde_json::Value>,
     },
     Input {
         key: LogicalKey,
@@ -142,6 +178,10 @@ pub enum HubToPluginMessage {
     },
     Lifecycle {
         state: LifecycleState,
+    },
+    ConfigUpdate {
+        profile_set: String,
+        settings: serde_json::Value,
     },
     Ping {
         ts: u64,
@@ -159,11 +199,23 @@ pub enum PluginToHubMessage {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        subtitle: Option<String>,
+        #[serde(default)]
+        accent: Option<String>,
+        #[serde(default)]
         shm_name: Option<String>,
         #[serde(default)]
         width: Option<u32>,
         #[serde(default)]
         height: Option<u32>,
+        #[serde(default)]
+        disable_hold_exit: Option<bool>,
+        #[serde(default)]
+        background_audio: Option<bool>,
+        #[serde(default)]
+        key_release: Option<bool>,
+        #[serde(default)]
+        capabilities: Option<PluginCapabilities>,
     },
     Exit {
         #[serde(default)]
@@ -177,6 +229,17 @@ pub enum PluginToHubMessage {
         #[serde(default)]
         duration_ms: Option<u64>,
     },
+    Notification {
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        badge_count: Option<u32>,
+        #[serde(default)]
+        priority: Option<String>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
     Pong {
         #[serde(default)]
         ts: u64,
@@ -184,7 +247,7 @@ pub enum PluginToHubMessage {
 }
 
 fn default_proto_ver() -> u32 {
-    1
+    HUB_PROTOCOL_VERSION
 }
 
 #[cfg(test)]
@@ -221,10 +284,75 @@ mod tests {
         let hello_raw = r#"{"type":"hello","app_id":"hghub","shm_name":"Local\\LarpPhoneApp_hghub"}"#;
         let parsed: PluginToHubMessage = serde_json::from_str(hello_raw).unwrap();
         match parsed {
-            PluginToHubMessage::Hello { app_id, protocol_version, shm_name, .. } => {
+            PluginToHubMessage::Hello {
+                app_id,
+                protocol_version,
+                shm_name,
+                capabilities,
+                ..
+            } => {
                 assert_eq!(app_id, "hghub");
                 assert_eq!(protocol_version, 1);
                 assert_eq!(shm_name.as_deref(), Some(r"Local\LarpPhoneApp_hghub"));
+                assert!(capabilities.is_none());
+            }
+            _ => panic!("expected Hello"),
+        }
+    }
+
+    #[test]
+    fn ws_v1_1_messages_serde_roundtrip() {
+        let cfg_upd = HubToPluginMessage::ConfigUpdate {
+            profile_set: "default".into(),
+            settings: serde_json::json!({ "volume": 80, "scale_mode": "pixel" }),
+        };
+        let encoded = serde_json::to_string(&cfg_upd).unwrap();
+        assert!(encoded.contains(r#""type":"config_update""#));
+        assert!(encoded.contains(r#""profile_set":"default""#));
+
+        let notif_raw = r#"{"type":"notification","title":"WeChat","body":"New message","badge_count":3}"#;
+        let parsed: PluginToHubMessage = serde_json::from_str(notif_raw).unwrap();
+        match parsed {
+            PluginToHubMessage::Notification {
+                title,
+                body,
+                badge_count,
+                ..
+            } => {
+                assert_eq!(title, "WeChat");
+                assert_eq!(body, "New message");
+                assert_eq!(badge_count, Some(3));
+            }
+            _ => panic!("expected Notification"),
+        }
+
+        let hello_v11 = r##"{
+            "type":"hello",
+            "app_id":"gb-emu",
+            "name":"GB Emu",
+            "subtitle":"Game Boy",
+            "accent":"#8b5cf6",
+            "disable_hold_exit":true,
+            "capabilities":{"background_audio":false,"disable_hold_exit":true,"notifications":true}
+        }"##;
+        let parsed_h: PluginToHubMessage = serde_json::from_str(hello_v11).unwrap();
+        match parsed_h {
+            PluginToHubMessage::Hello {
+                app_id,
+                subtitle,
+                accent,
+                disable_hold_exit,
+                capabilities,
+                ..
+            } => {
+                assert_eq!(app_id, "gb-emu");
+                assert_eq!(subtitle.as_deref(), Some("Game Boy"));
+                assert_eq!(accent.as_deref(), Some("#8b5cf6"));
+                assert_eq!(disable_hold_exit, Some(true));
+                let caps = capabilities.unwrap();
+                assert!(caps.disable_hold_exit);
+                assert!(caps.wants_key_release());
+                assert!(caps.notifications);
             }
             _ => panic!("expected Hello"),
         }
