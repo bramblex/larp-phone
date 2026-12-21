@@ -1140,12 +1140,7 @@ fn spawn_plugin_process(
         .env("LARP_PHONE_APP_SHM", target_shm)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
         .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
-    if let Some(ref prof_path) = entry.profile_path {
-        cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
-    }
-    if let Some(sink_path) = resolve_adjacent_shm_sink() {
-        cmd.env("LARP_PHONE_SHM_SINK", sink_path);
-    }
+    inject_plugin_runtime_env(&mut cmd, entry);
 
     #[cfg(windows)]
     {
@@ -1177,16 +1172,39 @@ fn spawn_plugin_login_window(entry: &ResolvedPlugin) {
     cmd.env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
         .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+    inject_plugin_runtime_env(&mut cmd, entry);
+    if let Err(err) = cmd.spawn() {
+        tracing::warn!("failed to spawn login window for {}: {}", entry.id, err);
+    } else {
+        tracing::info!("opened external login window for {}", entry.id);
+    }
+}
+
+/// Injects self-contained per-plugin data/WebView2 paths inside `plugins/<id>/data`
+/// so plugins never write state into Windows `%APPDATA%` / `%LOCALAPPDATA%`.
+fn inject_plugin_runtime_env(cmd: &mut Command, entry: &ResolvedPlugin) {
+    let plugin_root = entry
+        .plugin_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let cwd = entry.launch_cwd.trim();
+            if cwd.is_empty() { None } else { Some(cwd) }
+        });
+    if let Some(root) = plugin_root {
+        let data_dir = Path::new(root).join("data");
+        let webview_dir = data_dir.join("webview2");
+        let _ = std::fs::create_dir_all(&data_dir);
+        cmd.env("LARP_PHONE_PLUGIN_DIR", root)
+            .env("LARP_PHONE_DATA_DIR", &data_dir)
+            .env("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
+    }
     if let Some(ref prof_path) = entry.profile_path {
         cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
     }
     if let Some(sink_path) = resolve_adjacent_shm_sink() {
         cmd.env("LARP_PHONE_SHM_SINK", sink_path);
-    }
-    if let Err(err) = cmd.spawn() {
-        tracing::warn!("failed to spawn login window for {}: {}", entry.id, err);
-    } else {
-        tracing::info!("opened external login window for {}", entry.id);
     }
 }
 

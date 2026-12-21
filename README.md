@@ -20,6 +20,23 @@ GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：内置支持后台
 See detailed design specs:
 - [System Architecture](docs/architecture.md)
 - [Plugin Protocol (`LPS1` / `LPST` / WebSocket)](docs/plugin-protocol.md)
+- [Plugin Ecosystem, `.lpp` Packaging & WebApp Spec](docs/plugin-ecosystem.md)
+
+---
+
+## AI Skill: Adapt Open-Source Apps & Web Pages into Plugins
+
+This repository ships a reusable agent skill at [`.agents/skills/phone-hub-plugin-adapter/SKILL.md`](.agents/skills/phone-hub-plugin-adapter/SKILL.md) to help contributors and AI coding agents (Antigravity, Codex, Claude Code, Cursor, etc.) convert existing open-source desktop apps (Electron / Tauri 2 / Rust / C++ / Python / emulators) or web pages/WebApps into compliant Phone Hub `.lpp` plugins.
+
+Included helper scripts (Python 3 stdlib only, zero external dependencies):
+- **Manifest & `.lpp` validator**:
+  ```powershell
+  python .agents/skills/phone-hub-plugin-adapter/scripts/validate_lpp.py path/to/plugin.lpp
+  ```
+- **Zero-GTA6 protocol & `LPS1` SHM verifier** (validates handshake, `ping`/`pong`, `config_update`, `512×1024` frame capture + optional PNG screenshot, 8-key input, `blur` idle, and `terminate`):
+  ```powershell
+  python .agents/skills/phone-hub-plugin-adapter/scripts/mock_hub_verifier.py --manifest path/to/plugin.json --dump-png preview.png
+  ```
 
 ---
 

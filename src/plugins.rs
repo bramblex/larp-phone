@@ -632,6 +632,31 @@ pub fn install_lpp_bytes(
         return Err(format!("替换插件目录失败: {err}"));
     }
     if had_existing {
+        // Preserve plugin-local runtime user directories (`data/`, `roms/`, including symlinks/junctions)
+        // across `.lpp` upgrades so self-contained plugin data is never wiped.
+        for preserved in ["data", "roms"] {
+            let old_sub = backup_dir.join(preserved);
+            if fs::symlink_metadata(&old_sub).is_ok() {
+                let new_sub = final_dir.join(preserved);
+                if let Ok(meta) = fs::symlink_metadata(&new_sub) {
+                    if meta.file_type().is_symlink() {
+                        let _ = fs::remove_dir(&new_sub).or_else(|_| fs::remove_file(&new_sub));
+                    } else if meta.is_dir() {
+                        let _ = fs::remove_dir_all(&new_sub);
+                    } else {
+                        let _ = fs::remove_file(&new_sub);
+                    }
+                }
+                if let Err(err) = fs::rename(&old_sub, &new_sub) {
+                    tracing::warn!(
+                        "failed to preserve plugin subdir {:?} -> {:?}: {}",
+                        old_sub,
+                        new_sub,
+                        err
+                    );
+                }
+            }
+        }
         let _ = fs::remove_dir_all(&backup_dir);
     }
 
@@ -889,12 +914,18 @@ mod tests {
         assert_eq!(installed.id, "gb-emu");
         assert_eq!(installed.version, "1.0.0");
 
-        // User edits profile
+        // User edits profile and creates plugin-local runtime data & roms
         let mut user_prof = PluginProfile::default();
         user_prof.settings.insert("volume".into(), serde_json::json!(45));
         save_plugin_profile(&profiles_dir, "default", "gb-emu", &user_prof).unwrap();
+        let data_dir = plugins_dir.join("gb-emu").join("data");
+        let roms_dir = plugins_dir.join("gb-emu").join("roms");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&roms_dir).unwrap();
+        fs::write(data_dir.join("state.bin"), b"user-state").unwrap();
+        fs::write(roms_dir.join("emerald.gba"), b"rom-bytes").unwrap();
 
-        // Upgrade plugin to v2.0.0 -> user profile must remain intact
+        // Upgrade plugin to v2.0.0 -> user profile AND plugin-local data/roms must remain intact
         let manifest_v2 = serde_json::json!({
             "schema_version": 1,
             "id": "gb-emu",
@@ -909,10 +940,13 @@ mod tests {
         let lpp_v2 = make_test_lpp(&[
             ("gb-emu-pkg/plugin.json", manifest_v2.to_string().as_bytes()),
             ("gb-emu-pkg/README.txt", b"v2"),
+            ("gb-emu-pkg/roms/PUT_GBA_ROMS_HERE.txt", b"placeholder"),
         ]);
         let upgraded = install_lpp_bytes(&lpp_v2, &plugins_dir, &profiles_dir, "default").unwrap();
         assert_eq!(upgraded.version, "2.0.0");
         assert_eq!(fs::read_to_string(plugins_dir.join("gb-emu").join("README.txt")).unwrap(), "v2");
+        assert_eq!(fs::read(plugins_dir.join("gb-emu").join("data").join("state.bin")).unwrap(), b"user-state");
+        assert_eq!(fs::read(plugins_dir.join("gb-emu").join("roms").join("emerald.gba")).unwrap(), b"rom-bytes");
 
         // Resolve all plugins including an ephemeral WS plugin
         let cfg = HubConfig::default();
