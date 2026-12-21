@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rand::Rng;
-use rodio::{Decoder, OutputStream, Sink, Source};
+use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use serde::Serialize;
 
 use crate::config::MusicConfig;
@@ -266,16 +267,213 @@ fn normalize_mode(m: &str) -> String {
     }
 }
 
+const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OutputDeviceKey {
+    name: String,
+    sample_rate: u32,
+    channels: u16,
+}
+
+struct AudioOutput {
+    _stream: OutputStream,
+    handle: OutputStreamHandle,
+    key: Option<OutputDeviceKey>,
+}
+
+fn probe_default_output_key() -> Option<OutputDeviceKey> {
+    let host = rodio::cpal::default_host();
+    let dev = host.default_output_device()?;
+    let name = dev.name().ok()?;
+    let (sample_rate, channels) = dev
+        .default_output_config()
+        .map(|c| (c.sample_rate().0, c.channels()))
+        .unwrap_or((0, 0));
+    Some(OutputDeviceKey {
+        name,
+        sample_rate,
+        channels,
+    })
+}
+
+fn open_stream_on_device(dev: &rodio::Device) -> Result<(OutputStream, OutputStreamHandle), rodio::StreamError> {
+    match OutputStream::try_from_device(dev) {
+        Ok(pair) => Ok(pair),
+        Err(first_err) => {
+            if let Ok(ranges) = dev.supported_output_configs() {
+                let mut candidates: Vec<rodio::SupportedStreamConfig> = Vec::new();
+                for r in ranges {
+                    let rate = if r.min_sample_rate().0 <= 48_000 && r.max_sample_rate().0 >= 48_000 {
+                        rodio::cpal::SampleRate(48_000)
+                    } else if r.min_sample_rate().0 <= 44_100 && r.max_sample_rate().0 >= 44_100 {
+                        rodio::cpal::SampleRate(44_100)
+                    } else {
+                        r.max_sample_rate()
+                    };
+                    candidates.push(r.with_sample_rate(rate));
+                }
+                // Prefer stereo F32/I16 configs on the same default device before giving up.
+                candidates.sort_by_key(|c| {
+                    let ch_rank = if c.channels() == 2 { 0 } else { 1 };
+                    let fmt_rank = match c.sample_format() {
+                        rodio::cpal::SampleFormat::F32 => 0,
+                        rodio::cpal::SampleFormat::I16 => 1,
+                        _ => 2,
+                    };
+                    (ch_rank, fmt_rank)
+                });
+                for cfg in candidates {
+                    if let Ok(pair) = OutputStream::try_from_device_config(dev, cfg) {
+                        return Ok(pair);
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
+fn open_default_audio_output() -> Option<AudioOutput> {
+    let host = rodio::cpal::default_host();
+    if let Some(dev) = host.default_output_device() {
+        let name = dev.name().unwrap_or_else(|_| "unknown".to_string());
+        let (sample_rate, channels) = dev
+            .default_output_config()
+            .map(|c| (c.sample_rate().0, c.channels()))
+            .unwrap_or((0, 0));
+        let key = OutputDeviceKey {
+            name: name.clone(),
+            sample_rate,
+            channels,
+        };
+        match open_stream_on_device(&dev) {
+            Ok((stream, handle)) => {
+                tracing::info!(
+                    "Music audio output bound to system default: '{}' ({} Hz, {} ch)",
+                    name,
+                    sample_rate,
+                    channels
+                );
+                return Some(AudioOutput {
+                    _stream: stream,
+                    handle,
+                    key: Some(key),
+                });
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to open system default audio device '{}' ({} Hz, {} ch): {}",
+                    name,
+                    sample_rate,
+                    channels,
+                    err
+                );
+            }
+        }
+    }
+
+    match OutputStream::try_default() {
+        Ok((stream, handle)) => {
+            tracing::warn!("Falling back to rodio::OutputStream::try_default()");
+            Some(AudioOutput {
+                _stream: stream,
+                handle,
+                key: None,
+            })
+        }
+        Err(err) => {
+            tracing::warn!("No available audio output device: {}", err);
+            None
+        }
+    }
+}
+
+/// Checks whether the Windows default output device changed; if so, rebuilds the output stream
+/// on the new device and seamlessly resumes the current track from its previous playback position.
+fn sync_default_output_device(
+    audio_out: &mut Option<AudioOutput>,
+    sink: &mut Option<Sink>,
+    shared: &Arc<Mutex<SharedMusicState>>,
+) {
+    let latest_key = probe_default_output_key();
+    let current_key = audio_out.as_ref().and_then(|o| o.key.clone());
+    if audio_out.is_some() && latest_key.is_some() && latest_key == current_key {
+        return;
+    }
+    if audio_out.is_none() && latest_key.is_none() {
+        return;
+    }
+
+    // Snapshot playback state before dropping old stream
+    let (track_path, vol, was_playing, resume_pos) = {
+        let g = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let path = g
+            .playing_idx
+            .and_then(|i| g.tracks.get(i))
+            .map(|t| PathBuf::from(&t.full_path));
+        let pos = if g.is_playing {
+            g.elapsed_base + g.play_started_at.map(|t| t.elapsed()).unwrap_or(Duration::ZERO)
+        } else {
+            g.elapsed_base
+        };
+        (path, g.volume, g.is_playing, pos)
+    };
+
+    if let Some(old_sink) = sink.take() {
+        old_sink.stop();
+    }
+    *audio_out = None;
+
+    let Some(new_out) = open_default_audio_output() else {
+        return;
+    };
+
+    let new_sink = Sink::try_new(&new_out.handle).ok();
+    let mut seek_ok = true;
+    if let (Some(s), Some(path)) = (new_sink.as_ref(), track_path.as_ref()) {
+        s.set_volume(vol as f32 / 100.0);
+        if let Ok(file) = File::open(path) {
+            if let Ok(decoder) = Decoder::new(BufReader::new(file)) {
+                s.append(decoder);
+                if resume_pos > Duration::from_millis(200) {
+                    if let Err(err) = s.try_seek(resume_pos) {
+                        tracing::debug!("Audio route switch seek skipped ({:?}): {:?}", resume_pos, err);
+                        seek_ok = false;
+                    }
+                }
+                if was_playing {
+                    s.play();
+                } else {
+                    s.pause();
+                }
+            }
+        }
+    } else if let Some(s) = new_sink.as_ref() {
+        s.set_volume(vol as f32 / 100.0);
+    }
+
+    *audio_out = Some(new_out);
+    *sink = new_sink;
+
+    if track_path.is_some() {
+        let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+        g.elapsed_base = if seek_ok { resume_pos } else { Duration::ZERO };
+        g.play_started_at = if was_playing { Some(Instant::now()) } else { None };
+    }
+}
+
 fn music_worker_loop(
     rx: std::sync::mpsc::Receiver<MusicCmd>,
     shared: Arc<Mutex<SharedMusicState>>,
     init_folder: String,
     init_last: String,
 ) {
-    let audio_out = OutputStream::try_default().ok();
+    let mut audio_out: Option<AudioOutput> = open_default_audio_output();
     let mut sink: Option<Sink> = audio_out
         .as_ref()
-        .and_then(|(_, handle)| Sink::try_new(handle).ok());
+        .and_then(|out| Sink::try_new(&out.handle).ok());
+    let mut last_device_check = Instant::now();
 
     {
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -285,7 +483,13 @@ fn music_worker_loop(
         }
     }
 
-    let play_track = |idx: usize, sink: &mut Option<Sink>, shared: &Arc<Mutex<SharedMusicState>>| {
+    let play_track = |idx: usize,
+                      audio_out: &mut Option<AudioOutput>,
+                      sink: &mut Option<Sink>,
+                      shared: &Arc<Mutex<SharedMusicState>>| {
+        // Ensure we always play on the current Windows default output device.
+        sync_default_output_device(audio_out, sink, shared);
+
         let (path, lrc_path, vol) = {
             let g = shared.lock().unwrap_or_else(|e| e.into_inner());
             let Some(t) = g.tracks.get(idx) else { return };
@@ -300,8 +504,8 @@ fn music_worker_loop(
         if let Some(s) = sink.as_mut() {
             s.stop();
         }
-        if let Some((_, handle)) = audio_out.as_ref() {
-            if let Ok(new_sink) = Sink::try_new(handle) {
+        if let Some(out) = audio_out.as_ref() {
+            if let Ok(new_sink) = Sink::try_new(&out.handle) {
                 new_sink.set_volume(vol as f32 / 100.0);
                 new_sink.append(decoder);
                 new_sink.play();
@@ -339,9 +543,10 @@ fn music_worker_loop(
                         g.playing_idx == Some(idx)
                     };
                     if same_playing {
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
                         toggle_playback(&mut sink, &shared);
                     } else {
-                        play_track(idx, &mut sink, &shared);
+                        play_track(idx, &mut audio_out, &mut sink, &shared);
                     }
                 }
                 MusicCmd::Toggle => {
@@ -354,19 +559,20 @@ fn music_worker_loop(
                         }
                     };
                     if let Some(idx) = need_start {
-                        play_track(idx, &mut sink, &shared);
+                        play_track(idx, &mut audio_out, &mut sink, &shared);
                     } else {
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
                         toggle_playback(&mut sink, &shared);
                     }
                 }
                 MusicCmd::Next => {
                     if let Some(next_idx) = pick_next_index(&shared, true) {
-                        play_track(next_idx, &mut sink, &shared);
+                        play_track(next_idx, &mut audio_out, &mut sink, &shared);
                     }
                 }
                 MusicCmd::Prev => {
                     if let Some(prev_idx) = pick_next_index(&shared, false) {
-                        play_track(prev_idx, &mut sink, &shared);
+                        play_track(prev_idx, &mut audio_out, &mut sink, &shared);
                     }
                 }
                 MusicCmd::MoveFocus(delta) => {
@@ -425,20 +631,31 @@ fn music_worker_loop(
                     }
                 }
                 MusicCmd::ReleaseAudioFocus(app_id) => {
-                    let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.paused_by_plugin.as_deref() == Some(app_id.as_str()) {
-                        g.paused_by_plugin = None;
-                        if let Some(s) = sink.as_ref() {
-                            if !s.empty() {
-                                s.play();
-                                g.is_playing = true;
-                                g.play_started_at = Some(Instant::now());
+                    let should_resume = {
+                        let g = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        g.paused_by_plugin.as_deref() == Some(app_id.as_str())
+                    };
+                    if should_resume {
+                        sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                        let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.paused_by_plugin.as_deref() == Some(app_id.as_str()) {
+                            g.paused_by_plugin = None;
+                            if let Some(s) = sink.as_ref() {
+                                if !s.empty() {
+                                    s.play();
+                                    g.is_playing = true;
+                                    g.play_started_at = Some(Instant::now());
+                                }
                             }
                         }
                     }
                 }
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if last_device_check.elapsed() >= DEVICE_POLL_INTERVAL {
+                    last_device_check = Instant::now();
+                    sync_default_output_device(&mut audio_out, &mut sink, &shared);
+                }
                 // Auto-advance when current track finishes naturally
                 let finished = {
                     let g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -448,7 +665,7 @@ fn music_worker_loop(
                 };
                 if finished {
                     if let Some(next_idx) = pick_auto_next_index(&shared) {
-                        play_track(next_idx, &mut sink, &shared);
+                        play_track(next_idx, &mut audio_out, &mut sink, &shared);
                     }
                 }
             }
@@ -669,5 +886,17 @@ mod tests {
         assert_eq!(lines[0].text, "First Line");
         assert!((lines[0].time - 5.10).abs() < 0.01);
         assert!((lines[2].time - 62.00).abs() < 0.01);
+    }
+
+    #[test]
+    fn default_output_probe_matches_opened_device() {
+        if let Some(expected) = probe_default_output_key() {
+            let opened = open_default_audio_output().expect("should open system default audio device");
+            assert_eq!(
+                opened.key.as_ref().map(|k| k.name.as_str()),
+                Some(expected.name.as_str()),
+                "opened device must stay on system default instead of silently falling back"
+            );
+        }
     }
 }
