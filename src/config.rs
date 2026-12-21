@@ -116,6 +116,8 @@ pub struct PluginEntrySpec {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
+    pub login_args: Vec<String>,
+    #[serde(default)]
     pub cwd: String,
 }
 
@@ -241,6 +243,7 @@ pub struct ResolvedPlugin {
     pub shm_name: String,
     pub launch_cmd: String,
     pub launch_args: Vec<String>,
+    pub launch_login_args: Vec<String>,
     pub launch_cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_dir: Option<String>,

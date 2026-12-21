@@ -82,6 +82,7 @@ pub enum HubCommand {
     WebForceExitToNative,
     WebForceExitApp,
     WebLaunchApp(String),
+    WebOpenLogin(String),
     Shutdown,
 }
 
@@ -551,6 +552,12 @@ pub fn run_hub_loop(
                             &mut last_pushed_settings,
                             false,
                         );
+                    }
+                }
+                HubCommand::WebOpenLogin(app_id) => {
+                    if let Some(entry) = resolved_cache.iter().find(|p| p.id == app_id).cloned() {
+                        spawn_plugin_login_window(&entry);
+                        show_toast(&mut toast, format!("已打开 {} 外部登录窗口", entry.name), 1600);
                     }
                 }
             }
@@ -1136,6 +1143,9 @@ fn spawn_plugin_process(
     if let Some(ref prof_path) = entry.profile_path {
         cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
     }
+    if let Some(sink_path) = resolve_adjacent_shm_sink() {
+        cmd.env("LARP_PHONE_SHM_SINK", sink_path);
+    }
 
     #[cfg(windows)]
     {
@@ -1150,6 +1160,44 @@ fn spawn_plugin_process(
     } else {
         tracing::warn!("failed to spawn launch_cmd for plugin {}: {}", entry.id, raw_cmd);
     }
+}
+
+/// Spawns a plugin in visible desktop login mode (`entry.login_args`), without CREATE_NO_WINDOW.
+fn spawn_plugin_login_window(entry: &ResolvedPlugin) {
+    let raw_cmd = entry.launch_cmd.trim();
+    if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
+        tracing::warn!("plugin {} has no login_args configured", entry.id);
+        return;
+    }
+    let mut cmd = Command::new(raw_cmd);
+    cmd.args(&entry.launch_login_args);
+    if !entry.launch_cwd.trim().is_empty() && Path::new(entry.launch_cwd.trim()).is_dir() {
+        cmd.current_dir(entry.launch_cwd.trim());
+    }
+    cmd.env("LARP_PHONE_APP_ID", &entry.id)
+        .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+    if let Some(ref prof_path) = entry.profile_path {
+        cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
+    }
+    if let Some(sink_path) = resolve_adjacent_shm_sink() {
+        cmd.env("LARP_PHONE_SHM_SINK", sink_path);
+    }
+    if let Err(err) = cmd.spawn() {
+        tracing::warn!("failed to spawn login window for {}: {}", entry.id, err);
+    } else {
+        tracing::info!("opened external login window for {}", entry.id);
+    }
+}
+
+fn resolve_adjacent_shm_sink() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join("phone-shm-sink.exe");
+    if candidate.is_file() {
+        return Some(candidate.to_string_lossy().to_string());
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]

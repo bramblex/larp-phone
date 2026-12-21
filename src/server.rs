@@ -20,7 +20,7 @@ use crate::plugins::{
 use crate::protocol::{HubToPluginMessage, PluginToHubMessage};
 
 const WEBUI_HTML: &str = include_str!("webui.html");
-const MAX_LPP_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LPP_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 
 pub fn build_router(shared: Arc<HubShared>) -> Router {
     Router::new()
@@ -39,6 +39,7 @@ pub fn build_router(shared: Arc<HubShared>) -> Router {
         .route("/api/plugins/{id}", delete(api_plugins_remove))
         .route("/api/plugins/{id}/remove", post(api_plugins_remove))
         .route("/api/plugins/{id}/profile", post(api_plugin_save_profile))
+        .route("/api/plugins/{id}/login", post(api_plugin_open_login))
         .route("/api/profiles/switch", post(api_profiles_switch))
         .route("/api/registry", get(api_registry))
         .route("/api/music/toggle", post(api_music_toggle))
@@ -238,6 +239,27 @@ async fn api_plugin_save_profile(
         app_id: clean_id,
         profile,
     });
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_plugin_open_login(
+    State(shared): State<Arc<HubShared>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let resolved = shared.snapshot_resolved_plugins();
+    let Some(plugin) = resolved.iter().find(|p| p.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "未找到该插件" })),
+        );
+    };
+    if plugin.launch_login_args.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "该插件未声明 login_args 外部登录入口" })),
+        );
+    }
+    let _ = shared.cmd_tx.send(HubCommand::WebOpenLogin(id));
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
 }
 

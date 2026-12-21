@@ -304,6 +304,7 @@
         const prof = p.profile || {};
         const canRemove = p.source === 'installed';
         const canSaveProfile = p.source !== 'ephemeral';
+        const hasLogin = Array.isArray(p.launch_login_args) && p.launch_login_args.length > 0;
 
         const div = document.createElement('div');
         div.className = 'plugin-item';
@@ -318,6 +319,7 @@
               ${capBadges.join('')}
             </div>
             <div class="row">
+              ${hasLogin ? `<button class="green" onclick="openPluginLogin('${esc(p.id)}')">打开登录窗口</button>` : ''}
               <button onclick="apiPost('/api/hub/launch/${encodeURIComponent(p.id)}')">在手机打开</button>
               ${canSaveProfile ? `<label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;">
                 <input type="checkbox" id="pf_${idx}_enabled" style="width:auto" ${p.enabled ? 'checked' : ''} /> 启用
@@ -455,6 +457,15 @@
         setTimeout(loadPlugins, 250);
       } else {
         notify(res.data?.error || '卸载失败', true);
+      }
+    }
+
+    async function openPluginLogin(id) {
+      const res = await apiPost(`/api/plugins/${encodeURIComponent(id)}/login`);
+      if (res.ok) {
+        notify(`已打开 ${id} 外部登录窗口，请在桌面窗口完成登录`);
+      } else {
+        notify(res.data?.error || '打开登录窗口失败', true);
       }
     }
 
