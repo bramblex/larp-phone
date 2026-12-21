@@ -309,7 +309,7 @@ async fn main() {
                 let h = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
                 if !h.is_null() {
                     loop {
-                        let res = unsafe { WaitForSingleObject(h, 500) };
+                        let res = unsafe { WaitForSingleObject(h, 200) };
                         if res == WAIT_OBJECT_0 {
                             let _ = tx_watch.send(HubCommand::Shutdown);
                             break;

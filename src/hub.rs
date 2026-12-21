@@ -25,6 +25,206 @@ use crate::shm::{PluginShmReader, ShmWriter, StatusReader};
 const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(350);
 const EXIT_GRACE_DURATION: Duration = Duration::from_millis(220);
 const WORKSPACE_SCAN_INTERVAL: Duration = Duration::from_millis(1500);
+const SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// Kernel-enforced Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Every spawned plugin (and all of its Electron / WebView2 / helper descendants) is assigned to
+/// this Job so that when Phone Hub exits — normally, via `--watch-pid`, or even on crash/hard kill —
+/// Windows terminates the entire plugin process tree with zero orphan processes left behind.
+struct PluginJobGroup {
+    #[cfg(windows)]
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for PluginJobGroup {}
+
+impl PluginJobGroup {
+    fn new() -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use std::mem::{size_of, zeroed};
+            use std::ptr;
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::{
+                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject,
+            };
+
+            let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+            if handle.is_null() {
+                tracing::warn!("CreateJobObjectW failed: {}", std::io::Error::last_os_error());
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                tracing::warn!("SetInformationJobObject failed: {}", std::io::Error::last_os_error());
+                unsafe { CloseHandle(handle) };
+                return None;
+            }
+            Some(Self { handle })
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    fn assign_child(&self, child: &Child) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+            let proc_handle = child.as_raw_handle() as HANDLE;
+            let ok = unsafe { AssignProcessToJobObject(self.handle, proc_handle) };
+            if ok == 0 {
+                tracing::warn!(
+                    "AssignProcessToJobObject(pid={}) failed: {}",
+                    child.id(),
+                    std::io::Error::last_os_error()
+                );
+                false
+            } else {
+                true
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child;
+            false
+        }
+    }
+
+    fn terminate_all(&self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            unsafe {
+                let _ = TerminateJobObject(self.handle, 0);
+            }
+        }
+    }
+}
+
+impl Drop for PluginJobGroup {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            if !self.handle.is_null() {
+                unsafe {
+                    CloseHandle(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+struct PluginProcessManager {
+    children: HashMap<String, (Child, bool)>,
+    job: Option<PluginJobGroup>,
+}
+
+impl PluginProcessManager {
+    fn new() -> Self {
+        Self {
+            children: HashMap::new(),
+            job: PluginJobGroup::new(),
+        }
+    }
+
+    fn contains_key(&self, id: &str) -> bool {
+        self.children.contains_key(id)
+    }
+
+    fn insert(&mut self, id: String, child: Child) {
+        let assigned = self.job.as_ref().is_some_and(|j| j.assign_child(&child));
+        self.children.insert(id, (child, assigned));
+    }
+
+    fn track_auxiliary(&self, child: &Child) {
+        if let Some(j) = self.job.as_ref() {
+            let _ = j.assign_child(child);
+        }
+    }
+
+    fn poll_dead(&mut self) -> Vec<String> {
+        let mut dead = Vec::new();
+        for (id, (child, _)) in self.children.iter_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                dead.push(id.clone());
+            }
+        }
+        for id in &dead {
+            self.children.remove(id);
+        }
+        dead
+    }
+
+    /// Gracefully waits briefly after `LifecycleState::Terminate` so plugins can flush saves,
+    /// then force-terminates the entire Job Object process tree (plus fallback `taskkill /T /F`
+    /// for any process that could not be assigned to the Job).
+    fn shutdown_all(&mut self) {
+        if !self.children.is_empty() {
+            let deadline = Instant::now() + SHUTDOWN_GRACE_TIMEOUT;
+            while Instant::now() < deadline {
+                let mut all_exited = true;
+                for (_, (child, _)) in self.children.iter_mut() {
+                    if !matches!(child.try_wait(), Ok(Some(_))) {
+                        all_exited = false;
+                    }
+                }
+                if all_exited {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+
+        // Terminate the entire Windows Job Object process tree (Electron / WebView2 / helper processes).
+        if let Some(job) = self.job.as_ref() {
+            job.terminate_all();
+        }
+
+        // Fallback cleanup for any remaining children (or processes not assigned to the Job).
+        for (_, (mut child, assigned)) in self.children.drain() {
+            if !assigned {
+                kill_process_tree_fallback(child.id());
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn kill_process_tree_fallback(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -175,7 +375,7 @@ pub fn run_hub_loop(
     let mut last_status_reopen = Instant::now();
 
     let mut plugins: HashMap<String, LivePlugin> = HashMap::new();
-    let mut spawned: HashMap<String, Child> = HashMap::new();
+    let mut spawned = PluginProcessManager::new();
     let mut unread_badges: HashMap<String, u32> = HashMap::new();
     let mut last_pushed_settings: HashMap<String, (String, serde_json::Value)> = HashMap::new();
     let mut toast: Option<(String, Instant)> = None;
@@ -556,7 +756,7 @@ pub fn run_hub_loop(
                 }
                 HubCommand::WebOpenLogin(app_id) => {
                     if let Some(entry) = resolved_cache.iter().find(|p| p.id == app_id).cloned() {
-                        spawn_plugin_login_window(&entry);
+                        spawn_plugin_login_window(&entry, &spawned);
                         show_toast(&mut toast, format!("已打开 {} 外部登录窗口", entry.name), 1600);
                     }
                 }
@@ -564,14 +764,7 @@ pub fn run_hub_loop(
         }
 
         // 2. Check spawned plugin process health (watchdog)
-        let mut dead_ids = Vec::new();
-        for (id, child) in spawned.iter_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
-                dead_ids.push(id.clone());
-            }
-        }
-        for id in dead_ids {
-            spawned.remove(&id);
+        for id in spawned.poll_dead() {
             if active_plugin_id.as_deref() == Some(id.as_str()) && !plugins.contains_key(&id) {
                 shared.music.release_audio_focus(&id);
                 active_plugin_id = None;
@@ -878,10 +1071,8 @@ pub fn run_hub_loop(
         std::thread::sleep(Duration::from_millis(12));
     }
 
-    // Cleanup spawned plugin processes on shutdown
-    for (_, mut child) in spawned {
-        let _ = child.kill();
-    }
+    // Gracefully wait for plugins to flush saves, then terminate the entire plugin Job tree.
+    spawned.shutdown_all();
     writer.publish_idle(0, 0);
 }
 
@@ -889,7 +1080,7 @@ fn refresh_resolved_and_sync(
     shared: &HubShared,
     live_plugins: &HashMap<String, LivePlugin>,
     badges: &HashMap<String, u32>,
-    spawned: &mut HashMap<String, Child>,
+    spawned: &mut PluginProcessManager,
     last_pushed_settings: &mut HashMap<String, (String, serde_json::Value)>,
     allow_autostart: bool,
 ) -> Vec<ResolvedPlugin> {
@@ -1081,7 +1272,7 @@ fn launch_plugin(
     plugin_shm: &mut PluginShmReader,
     has_plugin_frame: &mut bool,
     plugins: &HashMap<String, LivePlugin>,
-    spawned: &mut HashMap<String, Child>,
+    spawned: &mut PluginProcessManager,
     poller: &mut InputPoller,
 ) {
     let target_shm = plugins
@@ -1113,7 +1304,7 @@ fn spawn_plugin_process(
     entry: &ResolvedPlugin,
     server_port: u16,
     target_shm: &str,
-    spawned: &mut HashMap<String, Child>,
+    spawned: &mut PluginProcessManager,
 ) {
     let raw_cmd = entry.launch_cmd.trim();
     if raw_cmd.is_empty() {
@@ -1158,7 +1349,7 @@ fn spawn_plugin_process(
 }
 
 /// Spawns a plugin in visible desktop login mode (`entry.login_args`), without CREATE_NO_WINDOW.
-fn spawn_plugin_login_window(entry: &ResolvedPlugin) {
+fn spawn_plugin_login_window(entry: &ResolvedPlugin, spawned: &PluginProcessManager) {
     let raw_cmd = entry.launch_cmd.trim();
     if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
         tracing::warn!("plugin {} has no login_args configured", entry.id);
@@ -1173,10 +1364,14 @@ fn spawn_plugin_login_window(entry: &ResolvedPlugin) {
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
         .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
     inject_plugin_runtime_env(&mut cmd, entry);
-    if let Err(err) = cmd.spawn() {
-        tracing::warn!("failed to spawn login window for {}: {}", entry.id, err);
-    } else {
-        tracing::info!("opened external login window for {}", entry.id);
+    match cmd.spawn() {
+        Ok(child) => {
+            spawned.track_auxiliary(&child);
+            tracing::info!("opened external login window for {}", entry.id);
+        }
+        Err(err) => {
+            tracing::warn!("failed to spawn login window for {}: {}", entry.id, err);
+        }
     }
 }
 
@@ -1232,7 +1427,7 @@ fn handle_desktop_key(
     plugin_shm: &mut PluginShmReader,
     has_plugin_frame: &mut bool,
     plugins: &HashMap<String, LivePlugin>,
-    spawned: &mut HashMap<String, Child>,
+    spawned: &mut PluginProcessManager,
     music: &MusicEngine,
     poller: &mut InputPoller,
     writer: &mut ShmWriter,
@@ -1403,5 +1598,39 @@ mod tests {
         // Single-row fallback when tiles <= 3
         assert_eq!(step_home_focus(0, 3, LogicalKey::Down), 1);
         assert_eq!(step_home_focus(0, 3, LogicalKey::Up), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_group_terminates_child_and_descendant_tree() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let job = PluginJobGroup::new().expect("should create Windows Job Object");
+        // Spawn a cmd.exe that launches a descendant ping.exe process.
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn cmd.exe");
+        assert!(job.assign_child(&child), "child should assign into Job Object");
+
+        // Let cmd.exe spawn its descendant ping.exe.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(child.try_wait().unwrap().is_none(), "child should still be running before job close");
+
+        // Dropping the Job Object (KILL_ON_JOB_CLOSE) must immediately terminate both cmd.exe and ping.exe.
+        drop(job);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(exited, "child process tree must terminate when Job Object closes");
     }
 }
