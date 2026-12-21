@@ -32,10 +32,18 @@ pub struct RegistryEntry {
     #[serde(default)]
     pub subtitle: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
+    pub accent: String,
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub has_login: bool,
 }
 
 pub fn validate_safe_slug(raw: &str, label: &str) -> Result<String, String> {
@@ -701,13 +709,17 @@ pub fn remove_installed_plugin(plugins_dir: &Path, id: &str) -> Result<(), Strin
     fs::remove_dir_all(&dir).map_err(|e| format!("删除插件目录失败（请先关闭运行中的插件）: {e}"))
 }
 
-/// Fetches a static remote `registry.json` catalog.
+/// Fetches a static remote (or local file) `registry.json` catalog.
 pub fn fetch_registry(url: &str) -> Result<Vec<RegistryEntry>, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let bytes = download_url_bytes(trimmed)?;
+    let bytes = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        download_url_bytes(trimmed)?
+    } else {
+        fs::read(trimmed).map_err(|e| format!("读取本地插件目录文件失败 ({trimmed}): {e}"))?
+    };
     serde_json::from_slice::<Vec<RegistryEntry>>(&bytes)
         .map_err(|e| format!("解析插件目录 registry.json 失败: {e}"))
 }

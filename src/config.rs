@@ -67,6 +67,10 @@ pub fn default_active_profile() -> String {
     "default".to_string()
 }
 
+pub fn default_registry_url() -> String {
+    "https://raw.githubusercontent.com/bramblex/larp-phone-hub-plugins/main/registry.json".to_string()
+}
+
 fn default_schema_version() -> u32 {
     1
 }
@@ -271,7 +275,7 @@ pub struct HubConfig {
     pub plugins_dir: String,
     #[serde(default)]
     pub profiles_dir: String,
-    #[serde(default)]
+    #[serde(default = "default_registry_url")]
     pub registry_url: String,
     #[serde(default)]
     pub plugins: Vec<PluginEntry>,
@@ -285,7 +289,7 @@ impl Default for HubConfig {
             active_profile: default_active_profile(),
             plugins_dir: String::new(),
             profiles_dir: String::new(),
-            registry_url: String::new(),
+            registry_url: default_registry_url(),
             plugins: Vec::new(),
         }
     }
@@ -368,6 +372,9 @@ impl HubConfig {
             }
             if cfg.active_profile.trim().is_empty() {
                 cfg.active_profile = default_active_profile();
+            }
+            if cfg.registry_url.trim().is_empty() {
+                cfg.registry_url = default_registry_url();
             }
             cfg.music.volume = cfg.music.volume.min(100);
             return cfg;

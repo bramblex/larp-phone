@@ -158,7 +158,7 @@
       </div>
 
       <details style="margin-top:14px;">
-        <summary>+ 关联本机外部程序（Link 模式，适用于 HGhub / 红果短剧等大体积桌面程序）</summary>
+        <summary>+ 关联本机外部程序（Link 模式，适用于大体积外部桌面程序）</summary>
         <div class="schema-box">
           <div class="grid3">
             <div><label>插件 ID (字母/数字/-/_)</label><input id="linkId" placeholder="hghub" /></div>
@@ -176,6 +176,22 @@
           </div>
         </div>
       </details>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>🛒 插件商店（在线仓库一键下载安装 · 自动 SHA-256 校验）</span>
+        <div class="row">
+          <button onclick="loadRegistry(true)">↻ 刷新商店</button>
+        </div>
+      </h2>
+      <div class="row" style="margin-bottom:12px;">
+        <input id="registryUrl" style="flex:1;" placeholder="https://raw.githubusercontent.com/bramblex/larp-phone-hub-plugins/main/registry.json" />
+        <button onclick="saveRegistryUrl()">保存源地址</button>
+      </div>
+      <div id="registryList" class="grid2">
+        <div class="hint">点击「刷新商店」从插件仓库拉取可下载插件列表。</div>
+      </div>
     </div>
 
     <div class="card">
@@ -212,6 +228,7 @@
   <script>
     let cfg = null;
     let pluginPayload = { active_profile: 'default', profile_sets: ['default'], plugins: [] };
+    let registryEntries = [];
     let connectedSig = '';
 
     function notify(msg, isErr) {
@@ -529,6 +546,8 @@
       cfg.music.folder = document.getElementById('musicFolder').value.trim();
       cfg.music.mode = document.getElementById('musicMode').value;
       cfg.music.volume = Number(document.getElementById('musicVol').value);
+      const regInput = document.getElementById('registryUrl');
+      if (regInput) cfg.registry_url = regInput.value.trim();
       await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -536,6 +555,82 @@
       });
       notify('全局配置已保存并热加载');
       setTimeout(loadPlugins, 250);
+    }
+
+    async function saveRegistryUrl() {
+      if (!cfg) return;
+      cfg.registry_url = document.getElementById('registryUrl').value.trim();
+      await saveGlobalConfig();
+      setTimeout(() => loadRegistry(true), 250);
+    }
+
+    async function loadRegistry(showToast) {
+      const box = document.getElementById('registryList');
+      box.innerHTML = '<div class="hint">正在拉取插件仓库列表...</div>';
+      try {
+        const res = await fetch('/api/registry');
+        const data = await res.json();
+        if (!data.ok) {
+          box.innerHTML = `<div class="hint">拉取失败：${esc(data.error || '未知错误')}（如刚建仓，请先推送 registry.json）</div>`;
+          return;
+        }
+        registryEntries = data.entries || [];
+        renderRegistry();
+        if (showToast) notify(`商店已刷新 (${registryEntries.length} 个插件)`);
+      } catch (e) {
+        box.innerHTML = '<div class="hint">拉取商店失败，请检查网络或代理设置。</div>';
+      }
+    }
+
+    function renderRegistry() {
+      const box = document.getElementById('registryList');
+      box.innerHTML = '';
+      if (!registryEntries.length) {
+        box.innerHTML = '<div class="hint">当前插件仓库为空。</div>';
+        return;
+      }
+      const installedMap = new Map((pluginPayload.plugins || []).map(p => [p.id, p]));
+      registryEntries.forEach(item => {
+        const cur = installedMap.get(item.id);
+        const sizeTxt = item.size_bytes > 0 ? `${(item.size_bytes / 1048576).toFixed(2)} MB` : '';
+        const statusBadge = cur
+          ? (cur.version === item.version ? '<span class="badge on">已安装最新</span>' : `<span class="badge cap">可更新 ${esc(cur.version)} → ${esc(item.version)}</span>`)
+          : '<span class="badge">未安装</span>';
+        const div = document.createElement('div');
+        div.className = 'plugin-item';
+        div.style.marginBottom = '0';
+        div.innerHTML = `
+          <div class="plugin-top">
+            <div class="row">
+              <strong>${esc(item.name)}</strong>
+              <span class="badge src">v${esc(item.version || '0.1.0')}</span>
+              ${statusBadge}
+            </div>
+            <button class="primary" onclick="installRegistryItem('${esc(item.id)}')">${cur ? '重装 / 更新' : '一键安装'}</button>
+          </div>
+          <div class="hint">${esc(item.description || item.subtitle || '')}</div>
+          <div class="hint" style="margin-top:6px;">
+            ID: <code>${esc(item.id)}</code>${sizeTxt ? ` · 体积: ${sizeTxt}` : ''}${item.has_login ? ' · 支持外部登录窗口' : ''}
+          </div>
+        `;
+        box.appendChild(div);
+      });
+    }
+
+    async function installRegistryItem(id) {
+      const item = registryEntries.find(x => x.id === id);
+      if (!item) return;
+      notify(`正在下载并校验 ${item.name}...`);
+      const res = await apiPost('/api/plugins/install-url', {
+        url: item.download_url,
+        sha256: item.sha256 || null
+      });
+      if (res.ok) {
+        notify(`已安装 ${item.name} (v${item.version})`);
+        setTimeout(() => { loadPlugins().then(renderRegistry); }, 250);
+      } else {
+        notify(res.data?.error || '下载安装失败', true);
+      }
     }
 
     async function loadConfig() {
@@ -546,6 +641,8 @@
       document.getElementById('musicVol').value = cfg.music.volume ?? 25;
       document.getElementById('volText').textContent = cfg.music.volume ?? 25;
       document.getElementById('wsUrl').textContent = `ws://127.0.0.1:${cfg.server?.port || 19880}/ws`;
+      const regInput = document.getElementById('registryUrl');
+      if (regInput) regInput.value = cfg.registry_url || '';
       renderLegacyPlugins();
     }
 
