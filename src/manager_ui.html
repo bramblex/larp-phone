@@ -6,21 +6,27 @@
 <title>LarpPhone 应用与设置中心</title>
 <style>
   :root {
-    --bg: #0b1120;
-    --panel: #111b30;
-    --card: #16233d;
-    --border: rgba(148, 163, 184, 0.18);
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #3b82f6;
-    --green: #22c55e;
-    --amber: #f59e0b;
-    --red: #ef4444;
+    --bg: #090710;
+    --panel: #120f1e;
+    --card: #191429;
+    --border: rgba(255, 255, 255, 0.13);
+    --text: #f8fafc;
+    --muted: #a1a1bb;
+    --accent: #ff2e93;
+    --gold: #ffb84d;
+    --cyan: #00e5ff;
+    --green: #00f5a0;
+    --amber: #ffb84d;
+    --red: #ff3b5c;
+    --font-display: "Bahnschrift", "DIN Condensed", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    background: var(--bg);
+    background:
+      radial-gradient(circle at 12% 0%, rgba(255, 46, 147, 0.14), transparent 36%),
+      radial-gradient(circle at 88% 12%, rgba(255, 184, 77, 0.10), transparent 34%),
+      var(--bg);
     color: var(--text);
     font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
     line-height: 1.5;
@@ -28,96 +34,158 @@
   .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 24px 48px; }
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    gap: 12px; padding-bottom: 16px; border-bottom: 2px solid rgba(255, 255, 255, 0.12);
+    margin-bottom: 20px; position: relative;
   }
-  h1 { margin: 0; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+  header::after {
+    content: ""; position: absolute; left: 0; bottom: -2px; width: 180px; height: 3px;
+    background: linear-gradient(90deg, var(--accent), var(--gold), transparent);
+  }
+  h1 {
+    margin: 0; font-family: var(--font-display); font-size: 26px; letter-spacing: 1px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .brand-title {
+    background: linear-gradient(90deg, #ffffff 0%, var(--gold) 55%, var(--accent) 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    font-weight: 800; text-transform: uppercase;
+  }
   .tag {
-    font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
-    background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4);
+    font-family: var(--font-display); font-size: 12px; font-weight: 800; padding: 3px 10px;
+    border-radius: 4px; background: rgba(255, 46, 147, 0.18); color: #ff9ec9;
+    border: 1px solid rgba(255, 46, 147, 0.45); letter-spacing: 0.4px;
   }
-  .tag.green { background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
-  .tag.amber { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+  .tag.green { background: rgba(0, 245, 160, 0.14); color: #6ef7c8; border-color: rgba(0, 245, 160, 0.38); }
+  .tag.amber { background: rgba(255, 184, 77, 0.16); color: #ffd48a; border-color: rgba(255, 184, 77, 0.42); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
   .panel {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-    padding: 16px 18px; margin-bottom: 18px;
+    background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    border-radius: 10px; padding: 16px 18px; margin-bottom: 18px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
   }
-  .panel h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; }
+  .panel h2 {
+    margin: 0 0 14px; font-size: 16px; font-weight: 800; display: flex;
+    align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
   button {
-    background: #1e293b; color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 13px; font-size: 13px; font-weight: 600;
-    cursor: pointer; transition: background 0.15s, border-color 0.15s;
+    background: #211b35; color: var(--text); border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px; padding: 7px 14px; font-size: 13px; font-weight: 700;
+    cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.1s;
   }
-  button:hover { background: #283548; border-color: rgba(148, 163, 184, 0.4); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.primary:hover { background: #2563eb; }
-  button.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.4); color: #fca5a5; }
-  button.danger:hover { background: rgba(239, 68, 68, 0.28); }
+  button:hover { background: #2d2547; border-color: rgba(255, 46, 147, 0.55); }
+  button.primary {
+    background: linear-gradient(135deg, var(--accent), #d91c78);
+    border-color: var(--accent); color: #fff;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.danger { background: rgba(255, 59, 92, 0.16); border-color: rgba(255, 59, 92, 0.45); color: #ff9bb0; }
+  button.danger:hover { background: rgba(255, 59, 92, 0.3); }
   input[type="text"], input[type="number"], input[type="password"], select {
-    background: #0f172a; color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 10px; font-size: 13px; width: 100%;
+    background: #0b0915; color: var(--text); border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px; width: 100%;
   }
-  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; font-weight: 600; }
   .dropzone {
-    border: 2px dashed rgba(59, 130, 246, 0.45); border-radius: 12px; padding: 20px;
-    text-align: center; color: var(--muted); cursor: pointer; background: rgba(59, 130, 246, 0.05);
+    border: 2px dashed rgba(255, 46, 147, 0.45); border-radius: 10px; padding: 20px;
+    text-align: center; color: var(--muted); cursor: pointer; background: rgba(255, 46, 147, 0.05);
   }
-  .dropzone.drag { background: rgba(59, 130, 246, 0.16); border-color: #60a5fa; color: #fff; }
+  .dropzone.drag { background: rgba(255, 46, 147, 0.16); border-color: var(--gold); color: #fff; }
   .app-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
     padding: 14px; display: flex; flex-direction: column; gap: 10px;
     transition: border-color 0.12s, transform 0.12s, opacity 0.12s;
   }
   .app-card.dragging { opacity: 0.45; border-style: dashed; border-color: var(--accent); }
-  .app-card.drag-over { border-color: #60a5fa; box-shadow: 0 -3px 0 0 #3b82f6; }
+  .app-card.drag-over { border-color: var(--gold); box-shadow: 0 -3px 0 0 var(--accent); }
   .app-list-col { display: flex; flex-direction: column; gap: 10px; }
   .page-divider {
     display: flex; align-items: center; gap: 10px; margin: 6px 0 2px;
-    color: #93c5fd; font-size: 12px; font-weight: 700;
+    color: var(--gold); font-size: 12px; font-weight: 800;
   }
   .page-divider::before, .page-divider::after {
-    content: ""; flex: 1; height: 1px; background: rgba(96, 165, 250, 0.25);
+    content: ""; flex: 1; height: 1px; background: rgba(255, 184, 77, 0.25);
   }
   .drag-handle {
-    cursor: grab; user-select: none; color: #64748b; font-size: 18px; line-height: 1;
-    padding: 4px 6px; border-radius: 6px; background: rgba(15, 23, 42, 0.55);
+    cursor: grab; user-select: none; color: #7c7a96; font-size: 18px; line-height: 1;
+    padding: 4px 6px; border-radius: 6px; background: rgba(11, 9, 21, 0.7);
   }
-  .drag-handle:hover { color: #cbd5e1; }
+  .drag-handle:hover { color: #fff; }
   .slot-badge {
-    font-size: 11px; font-weight: 700; color: #94a3b8;
-    background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border);
-    padding: 2px 7px; border-radius: 6px;
+    font-family: var(--font-display); font-size: 11px; font-weight: 800; color: var(--cyan);
+    background: rgba(11, 9, 21, 0.8); border: 1px solid rgba(0, 229, 255, 0.3);
+    padding: 2px 7px; border-radius: 4px;
   }
   button.mini { padding: 4px 8px; font-size: 12px; }
   .app-head { display: flex; align-items: center; gap: 12px; }
   .app-icon {
-    width: 44px; height: 44px; border-radius: 11px; flex-shrink: 0; overflow: hidden;
+    width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0; overflow: hidden;
     display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35), 0 4px 12px rgba(0, 0, 0, 0.45);
   }
-  .app-icon img { width: 100%; height: 100%; object-fit: cover; }
+  .app-icon img { width: 100%; height: 100%; object-fit: cover; filter: saturate(1.12) contrast(1.06); }
   .app-meta { flex: 1; min-width: 0; }
-  .app-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .app-title { font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .app-sub { font-size: 12px; color: var(--muted); }
-  .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+  .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
   .toast {
-    position: fixed; right: 20px; bottom: 20px; padding: 11px 16px; border-radius: 10px;
-    background: #1e293b; border: 1px solid var(--accent); color: #fff; font-size: 13px;
-    font-weight: 600; display: none; z-index: 999; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    position: fixed; right: 20px; bottom: 20px; padding: 12px 18px; border-radius: 8px;
+    background: #0b0915; border: 1.5px solid rgba(255, 255, 255, 0.16); border-left: 5px solid var(--cyan);
+    color: #fff; font-size: 13px; font-weight: 700; display: none; z-index: 999;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
   }
   .toast.show { display: block; }
   .muted { color: var(--muted); font-size: 12px; }
+  .ov-layout { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 780px) { .ov-layout { grid-template-columns: 1fr; } }
+  .ov-checks { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; }
+  .ov-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; font-weight: 600; }
+  .ov-check input { width: auto; margin: 0; accent-color: var(--accent); }
+  .anchor-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+  .anchor-btn { padding: 8px 6px; font-size: 12px; text-align: center; background: #0b0915; }
+  .anchor-btn.active {
+    background: linear-gradient(135deg, rgba(255, 46, 147, 0.34), rgba(255, 184, 77, 0.22));
+    border-color: var(--accent); color: #fff;
+  }
+  .ov-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .ov-range-row { display: flex; align-items: center; gap: 8px; }
+  .ov-range-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .ov-range-row input[type="number"] { width: 78px; }
+  .ov-preview-stage {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px;
+    background:
+      linear-gradient(180deg, #160928 0%, #3d1246 48%, #7a2352 72%, #0c0816 100%);
+    border: 1px solid rgba(255, 46, 147, 0.35); overflow: hidden;
+  }
+  .ov-preview-stage::before {
+    content: "GTA VI 游戏画面预览"; position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%); font-family: var(--font-display); font-size: 12px;
+    letter-spacing: 1px; color: rgba(255, 255, 255, 0.32); white-space: nowrap; pointer-events: none;
+  }
+  .ov-preview-box {
+    position: absolute; padding: 5px 14px; border-radius: 999px;
+    background: rgba(10, 8, 18, 0.90); border: 1.5px solid rgba(255, 46, 147, 0.85);
+    color: #ffffff; font-size: 11px; font-weight: 800; white-space: nowrap;
+    pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  }
+  .ov-preview-box .ov-note { color: var(--accent); margin-right: 4px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>
-      <span>📱 LarpPhone</span>
+      <span class="brand-title">LARPPHONE</span>
       <span class="tag" id="st-state">state</span>
       <span class="tag green" id="st-origin">manager.larpphone.local</span>
     </h1>
     <div class="row">
+      <select id="theme-select" style="width:142px" title="手机壁纸主题">
+        <option value="sunset">壁纸: Leonida 日落</option>
+        <option value="midnight">壁纸: Vice 午夜</option>
+        <option value="gold">壁纸: Keys 海岸金</option>
+      </select>
       <select id="profile-select" style="width:140px"></select>
       <button onclick="apiPost('/api/phone/enter')">进入手机</button>
       <button onclick="apiPost('/api/phone/exit-app')">返回桌面</button>
@@ -157,6 +225,70 @@
       <button class="primary" onclick="apiPost('/api/music/toggle')">播放 / 暂停</button>
       <button onclick="apiPost('/api/music/next')">下一首</button>
       <button onclick="apiPost('/api/music/rescan')">重新扫描</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>
+      <span>🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）</span>
+      <span class="muted">单行长胶囊 · 举起 LarpPhone 自动隐藏</span>
+    </h2>
+    <div class="ov-layout">
+      <div>
+        <div class="ov-checks">
+          <label class="ov-check"><input type="checkbox" id="ov-enabled"> 启用游戏内胶囊</label>
+          <label class="ov-check"><input type="checkbox" id="ov-show-lyrics"> 显示音乐歌词（也可在手机音乐设置切换）</label>
+          <label class="ov-check"><input type="checkbox" id="ov-show-notifs"> 显示 App 通知</label>
+        </div>
+        <label>锚点位置（选择后可用下方偏移微调）</label>
+        <div class="anchor-grid" id="ov-anchor-grid">
+          <button type="button" class="anchor-btn" data-anchor="top_left">左上</button>
+          <button type="button" class="anchor-btn" data-anchor="top_center">中上（默认）</button>
+          <button type="button" class="anchor-btn" data-anchor="top_right">右上</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_left">左下</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_center">中下</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_right">右下</button>
+        </div>
+        <div class="ov-sliders">
+          <div>
+            <label>水平偏移 X (px，负左正右)</label>
+            <div class="ov-range-row">
+              <input type="range" id="ov-offset-x-range" min="-600" max="600" step="2" value="0">
+              <input type="number" id="ov-offset-x" min="-1200" max="1200" value="0">
+            </div>
+          </div>
+          <div>
+            <label>垂直偏移 Y (px，负上正下)</label>
+            <div class="ov-range-row">
+              <input type="range" id="ov-offset-y-range" min="-600" max="600" step="2" value="16">
+              <input type="number" id="ov-offset-y" min="-1200" max="1200" value="16">
+            </div>
+          </div>
+          <div>
+            <label>显示大小缩放 (50% - 250%)</label>
+            <div class="ov-range-row">
+              <input type="range" id="ov-scale-range" min="50" max="250" step="5" value="100">
+              <input type="number" id="ov-scale" min="50" max="250" value="100">
+            </div>
+          </div>
+          <div>
+            <label>通知默认停留时长 (ms)</label>
+            <input type="number" id="ov-duration" min="1000" max="15000" step="500" value="4000">
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="saveOverlayConfig()">保存并实时生效</button>
+          <button onclick="sendTestNotification()">发送测试通知</button>
+          <button onclick="resetOverlayDefaults()">重置默认（中上 +16px）</button>
+        </div>
+      </div>
+      <div>
+        <label>位置与大小示意</label>
+        <div class="ov-preview-stage" id="ov-preview-stage">
+          <div class="ov-preview-box" id="ov-preview-box"><span class="ov-note">♫</span>当前歌词 / App 通知</div>
+        </div>
+        <div class="muted" style="margin-top:6px" id="ov-preview-hint">锚点：中上 · 偏移 (0, 16)px · 缩放 100%</div>
+      </div>
     </div>
   </div>
 
@@ -239,11 +371,17 @@ async function refreshAll() {
   document.getElementById('cfg-music-mode').value = cfg.music?.mode || 'shuffle';
   document.getElementById('cfg-music-vol').value = cfg.music?.volume ?? 25;
   document.getElementById('cfg-registry-url').value = cfg.registry_url || '';
+  document.getElementById('theme-select').value = cfg.theme || 'sunset';
+  if (!window.__overlayDirty) {
+    loadOverlayForm(cfg.overlay || {});
+  }
 
   const m = st.music || {};
-  document.getElementById('m-now').textContent = m.current_title
-    ? (m.is_playing ? '▶ ' : '⏸ ') + m.current_title + ' (' + (m.tracks?.length || 0) + ' 首)'
-    : '待机 (' + (m.tracks?.length || 0) + ' 首)';
+  const mTitle = (m.title || m.current_title || '').trim();
+  const mPlaying = Boolean(m.playing ?? m.is_playing);
+  document.getElementById('m-now').textContent = mTitle
+    ? (mPlaying ? '▶ ' : '⏸ ') + mTitle + ' (' + (m.track_count ?? m.tracks?.length ?? 0) + ' 首)'
+    : '待机 (' + (m.track_count ?? m.tracks?.length ?? 0) + ' 首)';
 
   const sel = document.getElementById('profile-select');
   sel.innerHTML = '';
@@ -263,6 +401,13 @@ document.getElementById('profile-select').addEventListener('change', async (e) =
   if (res.ok) { toast('已切换 Profile: ' + e.target.value); refreshAll(); }
 });
 
+document.getElementById('theme-select').addEventListener('change', async (e) => {
+  if (!currentConfig) return;
+  currentConfig.theme = e.target.value;
+  const res = await apiPost('/api/config', currentConfig);
+  if (res.ok) toast('手机壁纸已切换并实时生效');
+});
+
 async function saveMusicConfig() {
   if (!currentConfig) return;
   currentConfig.music.folder = document.getElementById('cfg-music-folder').value.trim();
@@ -277,6 +422,146 @@ async function saveRegistryUrl() {
   currentConfig.registry_url = document.getElementById('cfg-registry-url').value.trim();
   const res = await apiPost('/api/config', currentConfig);
   if (res.ok) toast('商店源已保存');
+}
+
+const ANCHOR_DEFAULTS = {
+  top_left: [16, 16],
+  top_center: [0, 16],
+  top_right: [-16, 16],
+  bottom_left: [16, -16],
+  bottom_center: [0, -16],
+  bottom_right: [-16, -16],
+};
+const ANCHOR_LABELS = {
+  top_left: '左上',
+  top_center: '中上',
+  top_right: '右上',
+  bottom_left: '左下',
+  bottom_center: '中下',
+  bottom_right: '右下',
+};
+let selectedOverlayAnchor = 'top_center';
+window.__overlayDirty = false;
+
+function loadOverlayForm(ov) {
+  document.getElementById('ov-enabled').checked = ov.enabled !== false;
+  document.getElementById('ov-show-lyrics').checked = ov.show_lyrics !== false;
+  document.getElementById('ov-show-notifs').checked = ov.show_notifications !== false;
+  selectedOverlayAnchor = ov.anchor || 'top_center';
+  const ox = Number(ov.offset_x ?? 0);
+  const oy = Number(ov.offset_y ?? 16);
+  const sc = Number(ov.scale_pct ?? 100);
+  const dur = Number(ov.notification_duration_ms ?? 4000);
+  document.getElementById('ov-offset-x').value = ox;
+  document.getElementById('ov-offset-x-range').value = Math.max(-600, Math.min(600, ox));
+  document.getElementById('ov-offset-y').value = oy;
+  document.getElementById('ov-offset-y-range').value = Math.max(-600, Math.min(600, oy));
+  document.getElementById('ov-scale').value = sc;
+  document.getElementById('ov-scale-range').value = Math.max(50, Math.min(250, sc));
+  document.getElementById('ov-duration').value = dur;
+  updateOverlayPreview();
+}
+
+function updateOverlayPreview() {
+  document.querySelectorAll('#ov-anchor-grid .anchor-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.anchor === selectedOverlayAnchor);
+  });
+  const ox = Number(document.getElementById('ov-offset-x').value || 0);
+  const oy = Number(document.getElementById('ov-offset-y').value || 0);
+  const sc = Math.max(50, Math.min(250, Number(document.getElementById('ov-scale').value || 100)));
+  const stage = document.getElementById('ov-preview-stage');
+  const box = document.getElementById('ov-preview-box');
+  const enabled = document.getElementById('ov-enabled').checked;
+  box.style.opacity = enabled ? '1' : '0.35';
+  const sw = stage.clientWidth || 320;
+  const sh = stage.clientHeight || 180;
+  const ratio = sw / 1920;
+  box.style.transform = 'scale(' + (sc / 100).toFixed(2) + ')';
+  const bw = box.offsetWidth * (sc / 100);
+  const bh = box.offsetHeight * (sc / 100);
+  let baseX = 0, baseY = 0;
+  if (selectedOverlayAnchor.endsWith('center')) baseX = (sw - bw) / 2;
+  else if (selectedOverlayAnchor.endsWith('right')) baseX = sw - bw;
+  if (selectedOverlayAnchor.startsWith('bottom')) baseY = sh - bh;
+  const x = Math.max(2, Math.min(sw - bw - 2, baseX + ox * ratio));
+  const y = Math.max(2, Math.min(sh - bh - 2, baseY + oy * ratio));
+  box.style.left = Math.round(x) + 'px';
+  box.style.top = Math.round(y) + 'px';
+  box.style.transformOrigin = 'top left';
+  document.getElementById('ov-preview-hint').textContent =
+    '锚点：' + (ANCHOR_LABELS[selectedOverlayAnchor] || selectedOverlayAnchor) +
+    ' · 偏移 (' + ox + ', ' + oy + ')px · 缩放 ' + sc + '%';
+}
+
+document.querySelectorAll('#ov-anchor-grid .anchor-btn').forEach((btn) => {
+  btn.onclick = () => {
+    window.__overlayDirty = true;
+    selectedOverlayAnchor = btn.dataset.anchor;
+    const def = ANCHOR_DEFAULTS[selectedOverlayAnchor] || [0, 16];
+    document.getElementById('ov-offset-x').value = def[0];
+    document.getElementById('ov-offset-x-range').value = def[0];
+    document.getElementById('ov-offset-y').value = def[1];
+    document.getElementById('ov-offset-y-range').value = def[1];
+    updateOverlayPreview();
+  };
+});
+
+function bindPair(rangeId, numId) {
+  const r = document.getElementById(rangeId);
+  const n = document.getElementById(numId);
+  r.addEventListener('input', () => { window.__overlayDirty = true; n.value = r.value; updateOverlayPreview(); });
+  n.addEventListener('input', () => {
+    window.__overlayDirty = true;
+    r.value = Math.max(Number(r.min), Math.min(Number(r.max), Number(n.value || 0)));
+    updateOverlayPreview();
+  });
+}
+bindPair('ov-offset-x-range', 'ov-offset-x');
+bindPair('ov-offset-y-range', 'ov-offset-y');
+bindPair('ov-scale-range', 'ov-scale');
+['ov-enabled', 'ov-show-lyrics', 'ov-show-notifs', 'ov-duration'].forEach((id) => {
+  document.getElementById(id).addEventListener('change', () => { window.__overlayDirty = true; updateOverlayPreview(); });
+});
+
+function resetOverlayDefaults() {
+  window.__overlayDirty = true;
+  loadOverlayForm({
+    enabled: true, show_lyrics: true, show_notifications: true,
+    anchor: 'top_center', offset_x: 0, offset_y: 16, scale_pct: 100, notification_duration_ms: 4000,
+  });
+}
+
+async function saveOverlayConfig() {
+  if (!currentConfig) return;
+  currentConfig.overlay = {
+    enabled: document.getElementById('ov-enabled').checked,
+    show_lyrics: document.getElementById('ov-show-lyrics').checked,
+    show_notifications: document.getElementById('ov-show-notifs').checked,
+    hide_lyrics_in_music_screen: true,
+    anchor: selectedOverlayAnchor,
+    scale_pct: Math.max(50, Math.min(250, Number(document.getElementById('ov-scale').value || 100))),
+    offset_x: Math.max(-1200, Math.min(1200, Number(document.getElementById('ov-offset-x').value || 0))),
+    offset_y: Math.max(-1200, Math.min(1200, Number(document.getElementById('ov-offset-y').value || 0))),
+    notification_duration_ms: Math.max(1000, Math.min(15000, Number(document.getElementById('ov-duration').value || 4000))),
+  };
+  const res = await apiPost('/api/config', currentConfig);
+  if (res.ok) {
+    window.__overlayDirty = false;
+    toast('Overlay 配置已保存并实时同步');
+    refreshAll();
+  }
+}
+
+async function sendTestNotification() {
+  const res = await apiPost('/api/overlay/notify', {
+    app_name: 'LarpPhone',
+    title: '手机通知 Overlay 测试',
+    body: '锚点 ' + (ANCHOR_LABELS[selectedOverlayAnchor] || selectedOverlayAnchor) + ' · 位置与大小生效正常',
+    priority: 'normal',
+    duration_ms: Math.max(1000, Math.min(15000, Number(document.getElementById('ov-duration').value || 4000))),
+    accent: '#ff2e93',
+  });
+  if (res.ok) toast('已发送测试通知到游戏 Overlay');
 }
 
 async function persistAppOrder(newOrderIds) {

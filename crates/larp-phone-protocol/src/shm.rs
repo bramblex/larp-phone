@@ -9,8 +9,9 @@ use windows_sys::Win32::System::Memory::{
 };
 
 use crate::{
-    FLAG_TRIPLE_BUFFER, Lps1Header, LpstStatus, PIXEL_FORMAT_BGRA8, SHM_HEADER_SIZE, SLOT_NONE,
-    STATUS_SHM_SIZE, TRIPLE_BUFFER_SLOTS,
+    FLAG_TRIPLE_BUFFER, HUD_HEADER_SIZE, HUD_SHM_SIZE, HudOverlayPacket, LPHD_MAGIC, LPHD_VERSION,
+    Lps1Header, LpstStatus, PIXEL_FORMAT_BGRA8, SHM_HEADER_SIZE, SLOT_NONE, STATUS_SHM_SIZE,
+    TRIPLE_BUFFER_SLOTS,
 };
 
 fn to_wide(name: &str) -> Vec<u16> {
@@ -332,6 +333,207 @@ impl Drop for StatusReader {
     }
 }
 
+/// Lock-free seqlock writer for `Local\LarpPhoneHud` (`LPHD` v1, 4 KiB).
+/// Drives `larp`'s native game overlay for background lyrics and App notifications.
+pub struct HudShmWriter {
+    handle: HANDLE,
+    ptr: *mut u8,
+    seq: u64,
+    staging: Box<[u8; HUD_SHM_SIZE]>,
+}
+
+unsafe impl Send for HudShmWriter {}
+
+impl HudShmWriter {
+    pub fn create(name: &str) -> std::io::Result<Self> {
+        let wide = to_wide(name);
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                ptr::null(),
+                PAGE_READWRITE,
+                0,
+                HUD_SHM_SIZE as u32,
+                wide.as_ptr(),
+            )
+        };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mapped = unsafe { MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, HUD_SHM_SIZE) };
+        if mapped.Value.is_null() {
+            unsafe { CloseHandle(handle) };
+            return Err(std::io::Error::last_os_error());
+        }
+        let ptr = mapped.Value.cast::<u8>();
+        unsafe {
+            ptr::write_bytes(ptr, 0, HUD_SHM_SIZE);
+            ptr::copy_nonoverlapping(LPHD_MAGIC.as_ptr(), ptr, 4);
+            ptr::copy_nonoverlapping(LPHD_VERSION.to_le_bytes().as_ptr(), ptr.add(4), 4);
+        }
+        fence(Ordering::Release);
+        Ok(Self {
+            handle,
+            ptr,
+            seq: 0,
+            staging: Box::new([0u8; HUD_SHM_SIZE]),
+        })
+    }
+
+    #[inline]
+    fn seq_atomic(&self) -> &AtomicU64 {
+        unsafe { &*self.ptr.add(8).cast::<AtomicU64>() }
+    }
+
+    #[inline]
+    fn heartbeat_atomic(&self) -> &AtomicU64 {
+        unsafe { &*self.ptr.add(16).cast::<AtomicU64>() }
+    }
+
+    #[inline]
+    fn flags_atomic(&self) -> &AtomicU32 {
+        unsafe { &*self.ptr.add(24).cast::<AtomicU32>() }
+    }
+
+    /// Publishes an updated HUD packet using an even/odd seqlock protocol so readers never observe torn text.
+    pub fn publish(&mut self, packet: &HudOverlayPacket) {
+        let odd_seq = self.seq.wrapping_add(1) | 1;
+        let even_seq = odd_seq.wrapping_add(1);
+        self.seq = even_seq;
+
+        let mut encoded = packet.clone();
+        encoded.seq = even_seq;
+        encoded.encode_into(&mut self.staging);
+
+        // 1. Mark writing in progress (odd seq)
+        self.seq_atomic().store(odd_seq, Ordering::Release);
+        fence(Ordering::SeqCst);
+        // 2. Copy everything except bytes [8..16] (seq)
+        unsafe {
+            ptr::copy_nonoverlapping(self.staging.as_ptr(), self.ptr, 8);
+            ptr::copy_nonoverlapping(
+                self.staging.as_ptr().add(16),
+                self.ptr.add(16),
+                HUD_SHM_SIZE - 16,
+            );
+        }
+        // 3. Publish completed state (even seq)
+        self.seq_atomic().store(even_seq, Ordering::Release);
+    }
+
+    /// Refreshes the liveness heartbeat without bumping `seq` or triggering an overlay redraw.
+    pub fn refresh_heartbeat(&self, heartbeat_ms: u64) {
+        self.heartbeat_atomic().store(heartbeat_ms, Ordering::Relaxed);
+        fence(Ordering::Release);
+    }
+
+    /// Hides the HUD immediately.
+    pub fn hide(&mut self, heartbeat_ms: u64) {
+        self.publish(&HudOverlayPacket {
+            heartbeat_ms,
+            visible: false,
+            ..HudOverlayPacket::default()
+        });
+    }
+}
+
+impl Drop for HudShmWriter {
+    fn drop(&mut self) {
+        self.flags_atomic().store(0, Ordering::Relaxed);
+        self.heartbeat_atomic().store(0, Ordering::Relaxed);
+        let next = (self.seq.wrapping_add(2)) & !1;
+        self.seq_atomic().store(next, Ordering::Release);
+        unsafe {
+            UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr.cast::<c_void>(),
+            });
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+/// Lock-free reader for `Local\LarpPhoneHud` (`LPHD` v1).
+pub struct HudShmReader {
+    name: String,
+    handle: HANDLE,
+    ptr: *const u8,
+    scratch: Box<[u8; HUD_SHM_SIZE]>,
+}
+
+unsafe impl Send for HudShmReader {}
+
+impl HudShmReader {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            handle: ptr::null_mut(),
+            ptr: ptr::null(),
+            scratch: Box::new([0u8; HUD_SHM_SIZE]),
+        }
+    }
+
+    fn ensure_open(&mut self) -> bool {
+        if !self.ptr.is_null() {
+            return true;
+        }
+        let wide = to_wide(&self.name);
+        let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
+        if handle.is_null() {
+            return false;
+        }
+        let mapped = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, HUD_SHM_SIZE) };
+        if mapped.Value.is_null() {
+            unsafe { CloseHandle(handle) };
+            return false;
+        }
+        self.handle = handle;
+        self.ptr = mapped.Value.cast::<u8>();
+        true
+    }
+
+    pub fn read(&mut self) -> Option<HudOverlayPacket> {
+        if !self.ensure_open() {
+            return None;
+        }
+        for _ in 0..4 {
+            let seq_a = unsafe { &*self.ptr.add(8).cast::<AtomicU64>() };
+            let s1 = seq_a.load(Ordering::Acquire);
+            if s1 == 0 || (s1 & 1) != 0 {
+                continue;
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(self.ptr, self.scratch.as_mut_ptr(), HUD_SHM_SIZE);
+            }
+            fence(Ordering::Acquire);
+            let s2 = seq_a.load(Ordering::Acquire);
+            if s1 == s2 {
+                let mut pkt = HudOverlayPacket::decode(&*self.scratch)?;
+                pkt.seq = s1;
+                return Some(pkt);
+            }
+        }
+        let _ = HUD_HEADER_SIZE;
+        None
+    }
+}
+
+impl Drop for HudShmReader {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.ptr as *mut c_void,
+                });
+            }
+            self.ptr = ptr::null();
+        }
+        if !self.handle.is_null() {
+            unsafe { CloseHandle(self.handle) };
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +669,46 @@ mod tests {
         done.store(true, Ordering::Release);
         let verified = reader_thread.join().expect("reader thread");
         assert!(verified > 0);
+    }
+
+    #[test]
+    fn hud_shm_writer_and_reader_roundtrip() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(r"Local\LarpPhoneHudTest_{nonce}");
+        let mut writer = HudShmWriter::create(&name).expect("create hud shm");
+        let mut reader = HudShmReader::new(&name);
+
+        let pkt = HudOverlayPacket {
+            seq: 0,
+            heartbeat_ms: 99_000,
+            visible: true,
+            is_notification: true,
+            anchor: crate::HudAnchor::TopRight,
+            priority: crate::HudPriority::High,
+            scale_pct: 120,
+            offset_x: -16,
+            offset_y: 20,
+            accent_rgb: 0x00ff_2e93,
+            tag: "Bleeter".into(),
+            line1: "Lucia 发来消息".into(),
+            line2: "Vice Beach 见".into(),
+        };
+        writer.publish(&pkt);
+
+        let got = reader.read().expect("read hud shm");
+        assert!(got.visible);
+        assert!(got.is_notification);
+        assert_eq!(got.anchor, crate::HudAnchor::TopRight);
+        assert_eq!(got.priority, crate::HudPriority::High);
+        assert_eq!(got.scale_pct, 120);
+        assert_eq!(got.offset_x, -16);
+        assert_eq!(got.offset_y, 20);
+        assert_eq!(got.tag, "Bleeter");
+        assert_eq!(got.line1, "Lucia 发来消息");
+        assert_eq!(got.line2, "Vice Beach 见");
+
+        writer.hide(100_000);
+        let hidden = reader.read().expect("read hidden hud");
+        assert!(!hidden.visible);
     }
 }

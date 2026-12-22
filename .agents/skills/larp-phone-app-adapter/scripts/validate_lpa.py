@@ -25,7 +25,7 @@ from typing import Any
 MAX_LPA_BYTES = 256 * 1024 * 1024  # 256 MiB
 CURRENT_PHONE_PROTOCOL = 1
 SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-RESERVED_IDS = {".", "..", "music", "os", "manager"}
+RESERVED_IDS = {".", "..", "music", "settings", "os", "manager"}
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 WIN_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]|^\\\\")
 VALID_SETTING_TYPES = {"string", "number", "bool", "select", "path", "secret"}
@@ -128,10 +128,7 @@ def validate_manifest(
 
     shm_name = str(mf.get("shm_name", "")).strip()
     if shm_name:
-        if shm_name.lower() == r"local\larpphonestreamfb":
-            rep.error("shm_name MUST NOT be Local\\LarpPhoneStreamFB (owned exclusively by LarpPhone)")
-        elif not shm_name.startswith(r"Local\LarpPhoneApp_"):
-            rep.warn(f"shm_name '{shm_name}' does not follow convention Local\\LarpPhoneApp_<id>")
+        rep.warn("shm_name is obsolete and ignored (all apps stream over LARP_PHONE_FRAME_PIPE LPH1/LPF1)")
 
     if runtime == "webapp":
         webapp = mf.get("webapp")
@@ -199,6 +196,12 @@ def validate_manifest(
                 if val is not None:
                     if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
                         rep.error(f"entry.{field_name} must be a list of strings")
+            entry_env = entry.get("env")
+            if entry_env is not None:
+                if not isinstance(entry_env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in entry_env.items()
+                ):
+                    rep.error("entry.env must be a map of string keys to string values")
 
     # Icon
     icon = str(mf.get("icon", "")).strip()

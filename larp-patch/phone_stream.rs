@@ -58,6 +58,16 @@ const MAX_PROBE_LOG_INTERVAL_MS: u64 = 60_000;
 const DEFAULT_STALE_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_SHM_NAME: &str = r"Local\LarpPhoneStreamFB";
 const DEFAULT_STATUS_SHM_NAME: &str = r"Local\LarpPhoneStatus";
+const DEFAULT_HUD_SHM_NAME: &str = r"Local\LarpPhoneHud";
+const HUD_SHM_SIZE: usize = 4096;
+const HUD_HEADER_SIZE: usize = 64;
+const HUD_MAGIC: [u8; 4] = *b"LPHD";
+const HUD_VERSION: u32 = 1;
+const HUD_FLAG_VISIBLE: u32 = 1 << 0;
+const HUD_FLAG_IS_NOTIFICATION: u32 = 1 << 1;
+const HUD_POLL_INTERVAL_MS: u64 = 40;
+const HUD_REOPEN_INTERVAL_MS: u64 = 1_000;
+const HUD_STALE_TIMEOUT_MS: u64 = 3_500;
 const DEFAULT_TARGET_WIDTH: u32 = 512;
 const DEFAULT_TARGET_HEIGHT: u32 = 1024;
 const UPLOAD_RING_SLOTS: usize = 8;
@@ -91,8 +101,10 @@ const HUB_READY_LEASE_MS: u64 = 1_500;
 static FAST_ACTIVE: AtomicBool = AtomicBool::new(true);
 /// Monotonic milliseconds since process start when config was last checked.
 static LAST_CONFIG_CHECK_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_HUD_POLL_MS: AtomicU64 = AtomicU64::new(0);
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
 static STATE: OnceLock<Mutex<PhoneStreamState>> = OnceLock::new();
+static HUD_STATE: OnceLock<Mutex<HudOverlayState>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StreamMode {
@@ -1628,6 +1640,288 @@ fn format_name(fmt: u32) -> &'static str {
     }
 }
 
+struct HudOverlayState {
+    mapping: Option<ShmMapping>,
+    next_open_ms: u64,
+    last_seq: u64,
+    last_heartbeat_val: u64,
+    last_heartbeat_seen_ms: u64,
+    shown: bool,
+    scratch: Vec<u8>,
+}
+
+impl Default for HudOverlayState {
+    fn default() -> Self {
+        Self {
+            mapping: None,
+            next_open_ms: 0,
+            last_seq: 0,
+            last_heartbeat_val: 0,
+            last_heartbeat_seen_ms: 0,
+            shown: false,
+            scratch: vec![0u8; HUD_SHM_SIZE],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DecodedHudPacket {
+    seq: u64,
+    heartbeat_ms: u64,
+    visible: bool,
+    is_notification: bool,
+    anchor: u8,
+    priority: u8,
+    scale_pct: u16,
+    offset_x: i32,
+    offset_y: i32,
+    accent_rgb: [u8; 3],
+    tag: String,
+    line1: String,
+}
+
+fn decode_hud_packet(raw: &[u8]) -> Option<DecodedHudPacket> {
+    if raw.len() < HUD_HEADER_SIZE || raw[0..4] != HUD_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(raw[4..8].try_into().ok()?);
+    if version != HUD_VERSION {
+        return None;
+    }
+    let seq = u64::from_le_bytes(raw[8..16].try_into().ok()?);
+    let heartbeat_ms = u64::from_le_bytes(raw[16..24].try_into().ok()?);
+    let flags = u32::from_le_bytes(raw[24..28].try_into().ok()?);
+    let anchor = raw[28];
+    let priority = raw[29];
+    let scale_pct = u16::from_le_bytes(raw[30..32].try_into().ok()?).clamp(50, 250);
+    let offset_x = i32::from_le_bytes(raw[32..36].try_into().ok()?).clamp(-1200, 1200);
+    let offset_y = i32::from_le_bytes(raw[36..40].try_into().ok()?).clamp(-1200, 1200);
+    let rgb = u32::from_le_bytes(raw[40..44].try_into().ok()?);
+    let accent_rgb = if rgb == 0 {
+        [255, 46, 147]
+    } else {
+        [((rgb >> 16) & 0xFF) as u8, ((rgb >> 8) & 0xFF) as u8, (rgb & 0xFF) as u8]
+    };
+    let line1_len = u32::from_le_bytes(raw[44..48].try_into().ok()?) as usize;
+    let line2_len = u32::from_le_bytes(raw[48..52].try_into().ok()?) as usize;
+    let tag_len = u32::from_le_bytes(raw[52..56].try_into().ok()?) as usize;
+    let total = HUD_HEADER_SIZE
+        .checked_add(tag_len)?
+        .checked_add(line1_len)?
+        .checked_add(line2_len)?;
+    if total > raw.len() {
+        return None;
+    }
+    let tag_start = HUD_HEADER_SIZE;
+    let l1_start = tag_start + tag_len;
+    let l2_start = l1_start + line1_len;
+    let tag = String::from_utf8_lossy(&raw[tag_start..l1_start]).trim().to_string();
+    let mut line1 = String::from_utf8_lossy(&raw[l1_start..l2_start]).trim().to_string();
+    let line2_raw = String::from_utf8_lossy(&raw[l2_start..total]);
+    let line2 = line2_raw.trim();
+    if !line2.is_empty() {
+        if line1.is_empty() {
+            line1 = line2.to_string();
+        } else {
+            line1.push_str(" · ");
+            line1.push_str(line2);
+        }
+    }
+    Some(DecodedHudPacket {
+        seq,
+        heartbeat_ms,
+        visible: (flags & HUD_FLAG_VISIBLE) != 0,
+        is_notification: (flags & HUD_FLAG_IS_NOTIFICATION) != 0,
+        anchor,
+        priority,
+        scale_pct,
+        offset_x,
+        offset_y,
+        accent_rgb,
+        tag,
+        line1,
+    })
+}
+
+fn truncate_display_cols(s: &str, max_cols: usize) -> String {
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for c in s.chars() {
+        let cw = larp_core::i18n::char_width(c);
+        if cols + cw > max_cols {
+            if max_cols >= 2 {
+                out.push('…');
+            }
+            break;
+        }
+        out.push(c);
+        cols += cw;
+    }
+    out
+}
+
+fn build_hud_overlay_panel(pkt: &DecodedHudPacket) -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+
+    let tag_clean = truncate_display_cols(&pkt.tag, 14);
+    let body_clean = truncate_display_cols(&pkt.line1, 56);
+    let mut spans = Vec::with_capacity(2);
+    let mut col = 0u16;
+
+    if !tag_clean.is_empty() {
+        let tag_tone = if pkt.is_notification {
+            if pkt.priority >= 2 {
+                Tone::Rgb([255, 184, 77])
+            } else {
+                Tone::Rgb(pkt.accent_rgb)
+            }
+        } else {
+            Tone::Rgb(pkt.accent_rgb)
+        };
+        let tag_text = if pkt.is_notification {
+            format!("[{}]", tag_clean)
+        } else {
+            tag_clean
+        };
+        let w = larp_core::i18n::display_width(&tag_text) as u16;
+        spans.push(Span { column: col, text: tag_text, tone: tag_tone });
+        col = col.saturating_add(w).saturating_add(1);
+    }
+
+    if !body_clean.is_empty() {
+        let w = larp_core::i18n::display_width(&body_clean) as u16;
+        spans.push(Span {
+            column: col,
+            text: body_clean,
+            tone: Tone::Heading,
+        });
+        col = col.saturating_add(w);
+    }
+
+    Panel {
+        columns: col.max(4),
+        rows: vec![Row { band: Band::Plain, spans }],
+    }
+}
+
+/// Polls `Local\LarpPhoneHud` (`LPHD` seqlock SHM) at most once every 40 ms and drives
+/// `crate::overlay`'s dedicated `Place::PhoneHud` single-line capsule.
+pub(crate) fn poll_hud_overlay() {
+    let now_ms = elapsed_ms();
+    let last = LAST_HUD_POLL_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last) < HUD_POLL_INTERVAL_MS {
+        return;
+    }
+    if LAST_HUD_POLL_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
+    let Ok(mut st) = HUD_STATE.get_or_init(|| Mutex::new(HudOverlayState::default())).try_lock() else {
+        return;
+    };
+
+    if st.mapping.is_none() {
+        if now_ms < st.next_open_ms {
+            return;
+        }
+        st.next_open_ms = now_ms.saturating_add(HUD_REOPEN_INTERVAL_MS);
+        let opened = open_shm_mapping(DEFAULT_HUD_SHM_NAME);
+        match opened {
+            Some(m) if m.size >= HUD_SHM_SIZE => st.mapping = Some(m),
+            _ => {
+                if st.shown {
+                    st.shown = false;
+                    crate::overlay::hide_phone_hud();
+                }
+                return;
+            }
+        }
+    }
+
+    let mapping_ptr: *const u8 = match st.mapping.as_ref() {
+        Some(m) if m.size >= HUD_SHM_SIZE && !m.ptr.is_null() => m.ptr,
+        _ => return,
+    };
+
+    // Fast-path: check seq & heartbeat atomically before copying 4 KiB
+    let (seq_now, hb_now) = unsafe {
+        let s = (&*mapping_ptr.add(8).cast::<AtomicU64>()).load(Ordering::Acquire);
+        let h = (&*mapping_ptr.add(16).cast::<AtomicU64>()).load(Ordering::Acquire);
+        (s, h)
+    };
+    if hb_now != 0 && hb_now != st.last_heartbeat_val {
+        st.last_heartbeat_val = hb_now;
+        st.last_heartbeat_seen_ms = now_ms;
+    }
+
+    if seq_now == 0 || (seq_now & 1) != 0 {
+        if st.shown && (hb_now == 0 || now_ms.saturating_sub(st.last_heartbeat_seen_ms) > HUD_STALE_TIMEOUT_MS) {
+            st.shown = false;
+            st.last_seq = 0;
+            crate::overlay::hide_phone_hud();
+        }
+        return;
+    }
+
+    if seq_now == st.last_seq {
+        if st.shown && (hb_now == 0 || now_ms.saturating_sub(st.last_heartbeat_seen_ms) > HUD_STALE_TIMEOUT_MS) {
+            st.shown = false;
+            crate::overlay::hide_phone_hud();
+        }
+        return;
+    }
+
+    // Seqlock read of 4 KiB packet
+    let mut decoded: Option<DecodedHudPacket> = None;
+    for _ in 0..4 {
+        let s1 = unsafe { (&*mapping_ptr.add(8).cast::<AtomicU64>()).load(Ordering::Acquire) };
+        if s1 == 0 || (s1 & 1) != 0 {
+            continue;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(mapping_ptr, st.scratch.as_mut_ptr(), HUD_SHM_SIZE);
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        let s2 = unsafe { (&*mapping_ptr.add(8).cast::<AtomicU64>()).load(Ordering::Acquire) };
+        if s1 == s2 {
+            decoded = decode_hud_packet(&st.scratch);
+            break;
+        }
+    }
+
+    let Some(pkt) = decoded else {
+        return;
+    };
+    st.last_seq = pkt.seq;
+    if pkt.heartbeat_ms != 0 {
+        st.last_heartbeat_val = pkt.heartbeat_ms;
+        st.last_heartbeat_seen_ms = now_ms;
+    }
+
+    let stale = pkt.heartbeat_ms == 0 || now_ms.saturating_sub(st.last_heartbeat_seen_ms) > HUD_STALE_TIMEOUT_MS;
+    if !pkt.visible || stale || (pkt.tag.is_empty() && pkt.line1.is_empty()) {
+        if st.shown {
+            st.shown = false;
+            crate::overlay::hide_phone_hud();
+        }
+        return;
+    }
+
+    let panel = build_hud_overlay_panel(&pkt);
+    let layout = crate::overlay::PhoneHudLayout {
+        anchor: pkt.anchor,
+        scale_pct: pkt.scale_pct,
+        offset_x: pkt.offset_x,
+        offset_y: pkt.offset_y,
+        accent_rgb: pkt.accent_rgb,
+    };
+    crate::overlay::show_phone_hud(panel, layout);
+    st.shown = true;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1913,5 +2207,45 @@ mod tests {
         writer.join().expect("writer thread");
         assert!(verified > 0);
         std::mem::forget(state.shm.take());
+    }
+
+    #[test]
+    fn hud_packet_decode_and_single_line_panel_build() {
+        let mut buf = vec![0u8; HUD_SHM_SIZE];
+        let tag = "红果短剧";
+        let line1 = "新剧上线 · 第 10 集";
+        buf[0..4].copy_from_slice(&HUD_MAGIC);
+        buf[4..8].copy_from_slice(&HUD_VERSION.to_le_bytes());
+        buf[8..16].copy_from_slice(&4u64.to_le_bytes());
+        buf[16..24].copy_from_slice(&12345u64.to_le_bytes());
+        buf[24..28].copy_from_slice(&(HUD_FLAG_VISIBLE | HUD_FLAG_IS_NOTIFICATION).to_le_bytes());
+        buf[28] = 0; // top_center
+        buf[29] = 1; // normal
+        buf[30..32].copy_from_slice(&110u16.to_le_bytes());
+        buf[32..36].copy_from_slice(&0i32.to_le_bytes());
+        buf[36..40].copy_from_slice(&16i32.to_le_bytes());
+        buf[40..44].copy_from_slice(&0x00ff_2e93u32.to_le_bytes());
+        buf[44..48].copy_from_slice(&(line1.len() as u32).to_le_bytes());
+        buf[48..52].copy_from_slice(&0u32.to_le_bytes());
+        buf[52..56].copy_from_slice(&(tag.len() as u32).to_le_bytes());
+        buf[HUD_HEADER_SIZE..HUD_HEADER_SIZE + tag.len()].copy_from_slice(tag.as_bytes());
+        buf[HUD_HEADER_SIZE + tag.len()..HUD_HEADER_SIZE + tag.len() + line1.len()]
+            .copy_from_slice(line1.as_bytes());
+
+        let pkt = decode_hud_packet(&buf).expect("decode hud packet");
+        assert!(pkt.visible);
+        assert!(pkt.is_notification);
+        assert_eq!(pkt.anchor, 0);
+        assert_eq!(pkt.scale_pct, 110);
+        assert_eq!(pkt.offset_y, 16);
+        assert_eq!(pkt.accent_rgb, [255, 46, 147]);
+        assert_eq!(pkt.tag, tag);
+        assert_eq!(pkt.line1, line1);
+
+        let panel = build_hud_overlay_panel(&pkt);
+        assert_eq!(panel.rows.len(), 1);
+        assert_eq!(panel.rows[0].spans.len(), 2);
+        assert_eq!(panel.rows[0].spans[0].text, "[红果短剧]");
+        assert_eq!(panel.rows[0].spans[1].text, line1);
     }
 }

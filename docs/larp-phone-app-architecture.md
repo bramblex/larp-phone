@@ -104,7 +104,7 @@ flowchart LR
    - **单入口多实例管道机制**：宿主以 `PIPE_ACCESS_INBOUND`（单向入站，4 MiB 内核缓冲）+ `PIPE_UNLIMITED_INSTANCES` 监听；首实例设 `first_pipe_instance(true)`，`connect().await` 返回后**立刻**补建下一等待实例再派发异步读取任务（消除并发空窗）；客户端遇瞬时 `ERROR_PIPE_BUSY` 自动短退避重试（如 20~50 ms）。
    - **`LPH1` 握手 + `LPF1` 帧协议（全小端）**：
      - 连接首包（仅 1 次）：`magic = "LPH1"`（4 B）+ `version: u8`（1）+ `flags: u8`（0）+ `app_id_len: u16` + `app_id`（UTF-8 字节），用于绑定当前独立连接所属 App。
-     - 每帧 16 字节定长头 + 像素载荷：`magic = "LPF1"`（4 B）+ `width: u16`（默认 512）+ `height: u16`（默认 1024）+ `format: u8`（`0 = BGRA8`, `1 = RGBA8`）+ `flags: u8`（0）+ `reserved: u16`（0）+ `len: u32`（须严格等于 `width * height * 4`）+ `[u8; len]`；头部校验防半帧错位撕裂，格式自描述免 App 手动换通道。
+     - 每帧 16 字节定长头 + 像素载荷：`magic = "LPF1"`（4 B）+ `width: u16`（默认 512）+ `height: u16`（默认 1024）+ `format: u8`（`0 = RGBA8`, `1 = BGRA8`，与 `LPS1` 对齐）+ `flags: u8`（0，bit 0 = `FLIP_Y`，未知 bit 忽略）+ `reserved: u16`（0）+ `len: u32`（须严格等于 `width * height * 4`）+ `[u8; len]`；头部校验防半帧错位撕裂，格式自描述免 App 手动换通道。
    - **三层多 App 性能门控**：
      1. **源头停产**：`webapp-host` 与原生 App 收到 `lifecycle: blur / suspend` 立即停止采帧与写帧（后台常驻 App 0% CPU、0 字节传输、0 共享内存占用）。
      2. **前台唯一活跃直写**：任意时刻仅 `app_id == active_app_id` 的唯一流被放行，宿主将像素直接 `ReadFile` 写入 `Local\LarpPhoneStreamFB` 的下一空闲槽并原子翻页（仅叠加短暂系统透明浮层时走临时缓冲做 alpha 混合）；全链路仅 2 次 2 MiB 拷贝（与旧 App SHM 方案持平），60 FPS（120 MiB/s）单帧写入仅 ~0.3–0.5 ms。
@@ -178,7 +178,7 @@ flowchart LR
 
 ## 4. 统一前端 JS SDK（`window.larpPhoneApp`）
 
-由 `crates/larp-webview` 自动预注入，经 Rust `ipc_handler` ↔ 宿主 WS 通信，**100% 免疫站点 CSP**：
+由 `crates/larp-webview` 自动预注入，经 Rust `ipc_handler` ↔ `\\.\pipe\LarpPhoneCtrl`（NDJSON）通信，**100% 免疫站点 CSP**：
 
 ```ts
 type LogicalKey =
@@ -189,6 +189,8 @@ type LogicalKey =
 
 interface LarpPhoneAppSDK {
   readonly version: 1;
+  readonly hostVersion: string;
+  readonly features: readonly string[];
   readonly appId: string;
   readonly origin: string;
   readonly width: number;            // 512
@@ -205,7 +207,7 @@ interface LarpPhoneAppSDK {
   exit(reason?: string): void;
   toast(text: string, durationMs?: number): void;
   audioFocus(action: 'acquire' | 'release'): void;
-  notify(opts: { title: string; body?: string; badgeCount?: number; priority?: 'low' | 'normal' | 'high'; durationMs?: number }): void;
+  notify(opts: { title: string; body?: string; badgeCount?: number; priority?: 'low' | 'normal' | 'high'; durationMs?: number; silent?: boolean; tag?: string }): void;
   navigate(urlOrPath: string): void;
 
   media: {
@@ -234,7 +236,7 @@ src/larp-phone/
 ├── crates/
 │   ├── larp-phone-protocol/             # 共享协议库（零 GUI）：
 │   │   └── src/
-│   │       ├── lib.rs                   # LPS1/LPST、LPH1/LPF1、10 键与 WS JSON、AppManifest / WebAppSpec / BackendSpec
+│   │       ├── lib.rs                   # LPS1/LPST/LPHD、LPH1/LPF1、10 键与 NDJSON、AppManifest / WebAppSpec / BackendSpec
 │   │       ├── shm.rs                   # 仅宿主 <-> larp.exe 专用：三槽无锁 ShmWriter (StreamFB) + StatusReader (LPST)
 │   │       └── frame_pipe.rs            # LPH1 握手 + LPF1 帧编解码 + FramePipeClient（供 webapp-host 与 Rust 原生 App 复用）
 │   └── larp-webview/                    # 统一 WebView2 渲染、VirtualHost 与托管运行时：
@@ -263,6 +265,6 @@ src/larp-phone/
 2. **阶段 2 — `larp-phone.exe` 全量重构**：合并为纯单二进制（`webapp-host` / `manager` / `app` 子命令，彻底移除 `phone-shm-sink.exe` / `shm-sink` 与每 App 独立 SHM）；落地单入口多实例 `FramePipeServer`（前台唯一流直写 `StreamFB` + 非前台 64 KiB 零分配丢弃 + 超宽限反压冻结）；删除 `src/render.rs`、`tiny-skia`、`ab_glyph`，接入 `os_ui.html`（3×4 主屏 + 音乐 + 内嵌歌词 + 透明按需浮层）与 `manager_ui.html`（100% 自有 WebView2 窗，彻底移除外部浏览器调用）；全量代码/API/配置切换为 `LarpPhone` / `LarpPhoneApp` / `app.json` / `.lpa` / `apps/`。
 3. **阶段 3 — 应用全量迁移与三模式实测**：
    - `x-phone`、`tiktok-phone`、`bili-live` 转为纯声明式零 `.exe` `.lpa`（~10 KB）并全面迁移至 `window.larpPhoneApp`；
-   - `gba-emu`、`hghub`、`hongguo` 切换为 `app.json`（显式 `"runtime": "native"`）+ `LARP_PHONE_WS` + `LARP_PHONE_FRAME_PIPE`（零 `shm-sink`、零 Win32 SHM FFI）并打包 `.lpa`；
+   - `gba-emu` 使用 `app.json`（显式 `"runtime": "native"`）+ `LARP_PHONE_CTRL_PIPE` + `LARP_PHONE_FRAME_PIPE`（零 `shm-sink`、零 Win32 SHM FFI）并打包 `.lpa`；`hongguo`、`hghub` 均为默认 `"runtime": "webapp"`（托管 Node / 混合 Rust API 后端）；
    - 新增纯静态 H5 示例 + Python 本地后端示例，端到端验证固定 Origin `http://<app_id>.larpphone.local/` 跨端口保留 Session、多 App 切换零后台开销与违规推流反压冻结、10 键控制与退出零残留。
 4. **阶段 4 — Skill、校验脚本、工作区工具链与发布**：更新 `.agents/skills/larp-phone-app-adapter/`（`validate_lpa.py`、`mock_phone_verifier.py`）、`tools/launch-gta6.ps1`、`tools/build-bundle.ps1`、`tools/build-app-registry.ps1`、`AGENTS.md`、`README.md`，编译同步运行时，推送 `bramblex/larp-phone` 与 `bramblex/larp-phone-apps` 并更新 Releases。

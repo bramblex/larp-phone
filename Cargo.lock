@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "larp-phone"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "axum",
  "encoding_rs",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "larp-phone-protocol"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "larp-webview"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "larp-phone-protocol",
  "serde",

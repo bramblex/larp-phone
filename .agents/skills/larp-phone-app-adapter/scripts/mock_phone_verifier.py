@@ -38,8 +38,8 @@ FLAG_FLIP_Y = 1 << 1
 FLAG_TRIPLE_BUFFER = 1 << 5
 TRIPLE_BUFFER_SLOTS = 3
 
-LPF1_FORMAT_BGRA8 = 0
-LPF1_FORMAT_RGBA8 = 1
+LPF1_FORMAT_RGBA8 = 0
+LPF1_FORMAT_BGRA8 = 1
 LPF1_FLAG_FLIP_Y = 1 << 0
 
 # Win32 Named Pipe constants
@@ -532,6 +532,9 @@ def main() -> int:
                 raw_cwd = str(entry.get("cwd", ".")).strip() or "."
                 cmd_path = (mf_path.parent / raw_cmd).resolve() if not Path(raw_cmd).is_absolute() else Path(raw_cmd)
                 cwd_path = (mf_path.parent / raw_cwd).resolve() if not Path(raw_cwd).is_absolute() else Path(raw_cwd)
+                for ek, ev in (entry.get("env") or {}).items():
+                    if isinstance(ek, str) and isinstance(ev, str):
+                        env[ek] = ev.replace("{{data_dir}}", str(data_dir)).replace("{{app_dir}}", str(mf_path.parent))
                 spawn_argv = [str(cmd_path), *cmd_args]
 
             print(f"[INFO] Spawning ({runtime}): {spawn_argv} (cwd={cwd_path})")
@@ -560,10 +563,12 @@ def main() -> int:
         conn.send_json({
             "type": "welcome",
             "protocol_version": 1,
+            "host_version": "mock-1.0.0-alpha.1",
+            "features": ["hud_overlay_v1", "notify_silent_tag"],
             "app_id": app_id,
             "active": True,
             "profile_set": "default",
-            "profile": defaults,
+            "settings": defaults,
         })
         conn.send_json({"type": "lifecycle", "state": "focus"})
 

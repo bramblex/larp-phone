@@ -14,7 +14,7 @@ use zip::ZipArchive;
 
 use crate::config::{PhoneConfig, ResolvedApp};
 
-/// Live WebSocket connection metadata for ephemeral/connected LarpPhoneApps.
+/// Live control-pipe connection metadata for ephemeral/connected LarpPhoneApps.
 #[derive(Clone, Debug, Default)]
 pub struct EphemeralAppMeta {
     pub display_name: Option<String>,
@@ -28,7 +28,7 @@ pub fn validate_safe_slug(raw: &str, label: &str) -> Result<String, String> {
     if s.is_empty() || s.len() > 64 {
         return Err(format!("{label} 不能为空且长度需 <= 64"));
     }
-    if s == "." || s == ".." || s == "music" || s == "os" || s == "manager" {
+    if s == "." || s == ".." || s == "music" || s == "settings" || s == "os" || s == "manager" {
         return Err(format!("{label} 不能使用保留名称 '{s}'"));
     }
     if !s
@@ -144,6 +144,15 @@ pub fn scan_installed_manifests(apps_dir: &Path) -> Vec<(PathBuf, AppManifest)> 
                 mf.id = mf.id.trim().to_string();
                 if validate_safe_slug(&mf.id, "app id").is_err() {
                     tracing::warn!("skipping invalid app.json id in {:?}", mf_path);
+                    continue;
+                }
+                if mf.schema_version == 0 || mf.schema_version > 1 {
+                    tracing::warn!(
+                        "skipping app '{}' in {:?}: unsupported schema_version {}",
+                        mf.id,
+                        mf_path,
+                        mf.schema_version
+                    );
                     continue;
                 }
                 if mf.runtime == AppRuntime::Webapp && mf.webapp.is_none() {
@@ -287,7 +296,7 @@ fn resolve_entry_cmd(app_dir: &Path, cmd: &str) -> String {
 
 /// Resolves all visible LarpPhoneApps across:
 /// 1. Installed `apps/<id>/app.json` (default `runtime = webapp`, explicit `runtime = native`)
-/// 2. Ephemeral live WebSocket apps connected without local installation
+/// 2. Ephemeral live `LarpPhoneCtrl` apps connected without local installation
 pub fn resolve_all_apps(
     cfg: &PhoneConfig,
     config_path: &Path,
@@ -404,6 +413,11 @@ pub fn resolve_all_apps(
                 launch_args,
                 launch_login_args,
                 launch_cwd,
+                launch_env: if mf.runtime == AppRuntime::Native {
+                    mf.entry.env.clone()
+                } else {
+                    BTreeMap::new()
+                },
                 app_dir: Some(dir.to_string_lossy().to_string()),
                 profile_path: Some(prof_path.to_string_lossy().to_string()),
                 webapp: mf.webapp.clone(),
@@ -455,6 +469,7 @@ pub fn resolve_all_apps(
                 launch_args: Vec::new(),
                 launch_login_args: Vec::new(),
                 launch_cwd: String::new(),
+                launch_env: BTreeMap::new(),
                 app_dir: None,
                 profile_path: None,
                 webapp: None,
@@ -519,6 +534,12 @@ pub fn install_lpa_bytes(
     };
 
     manifest.id = validate_safe_slug(&manifest.id, "app.json id")?;
+    if manifest.schema_version == 0 || manifest.schema_version > 1 {
+        return Err(format!(
+            "不支持的 app.json schema_version={}（当前宿主仅支持 v1）",
+            manifest.schema_version
+        ));
+    }
     if manifest.min_phone_protocol > PHONE_PROTOCOL_VERSION {
         return Err(format!(
             "应用要求 LarpPhone 协议版本 v{}，当前宿主版本为 v{}",
@@ -675,8 +696,29 @@ pub fn fetch_registry(url: &str) -> Result<Vec<RegistryEntry>, String> {
     } else {
         fs::read(trimmed).map_err(|e| format!("读取本地应用商店清单失败 ({trimmed}): {e}"))?
     };
-    serde_json::from_slice::<Vec<RegistryEntry>>(&bytes)
-        .map_err(|e| format!("解析应用商店 registry.json 失败: {e}"))
+    let raw_items = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+        .map_err(|e| format!("解析应用商店 registry.json 失败: {e}"))?;
+    let mut entries = Vec::with_capacity(raw_items.len());
+    for (idx, item) in raw_items.into_iter().enumerate() {
+        match serde_json::from_value::<RegistryEntry>(item) {
+            Ok(entry) => {
+                if entry.min_phone_protocol > PHONE_PROTOCOL_VERSION {
+                    tracing::info!(
+                        "skipping registry entry '{}' requiring protocol v{} (host v{})",
+                        entry.id,
+                        entry.min_phone_protocol,
+                        PHONE_PROTOCOL_VERSION
+                    );
+                    continue;
+                }
+                entries.push(entry);
+            }
+            Err(err) => {
+                tracing::warn!("skipping incompatible registry.json entry #{}: {}", idx, err);
+            }
+        }
+    }
+    Ok(entries)
 }
 
 fn download_url_bytes(url: &str) -> Result<Vec<u8>, String> {

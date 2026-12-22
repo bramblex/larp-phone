@@ -2,7 +2,7 @@
 
 WebView2-unified in-game smartphone OS, WebApp/Native runtime host, and **LarpPhoneApp** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
 
-GTA6 (`larp`) 游戏内统一 WebView2 手机系统与 **LarpPhoneApp** 运行宿主（单文件 `larp-phone.exe`）：内置 WebView2 3×4 桌面与音乐播放器（支持 `.lrc` 与音频内嵌歌词、自适应响度均衡、50% 增益上限与系统默认音频输出热切换）、Web 优先应用运行时（静态 H5 / 远程 URL / 托管本地后端 + 固定安全域名 `http://<app_id>.larpphone.local/`）、内置桌面管理窗口（不调用外部 Chrome/Edge）、三槽无锁三缓冲共享内存推流（`LPS1`）、11 键独占输入路由与 Windows Job Object 进程树管理。
+GTA6 (`larp`) 游戏内 GTA VI Leonida 风格统一 WebView2 手机系统与 **LarpPhoneApp** 运行宿主（单文件 `larp-phone.exe`）：内置 WebView2 3×4 多页桌面、双 Tab 音乐播放器（支持 `.lrc` 与音频内嵌歌词、自适应响度均衡、50% 增益上限与系统默认音频输出热切换）、内置 3 Tab 系统设置、游戏内原生单行长胶囊 Overlay（歌词 + App 通知，支持 6 锚点 + 像素偏移 + 缩放实时调节）、Web 优先应用运行时（静态 H5 / 远程 URL / 托管本地后端 / 混合模式 + 固定安全域名 `http://<app_id>.larpphone.local/`）、独立桌面管理窗口（不调用外部 Chrome/Edge）、三槽无锁三缓冲共享内存推流（`LPS1`）、双 Named Pipe 零 WebSocket 通信、11 键独占输入路由与 Windows Job Object 进程树管理。
 
 ---
 
@@ -12,7 +12,7 @@ GTA6 (`larp`) 游戏内统一 WebView2 手机系统与 **LarpPhoneApp** 运行�
 
 | Invocation | Role |
 |---|---|
-| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders OS Home (3×4 multi-page + edge flip + `LB`/`RB` paging) / Music / Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer), watches `Local\LarpPhoneStatus` (`LPST`), handles 11-key input hijack, and serves **Dual Named Pipes** (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket / dynamic `127.0.0.1:0` UI HTTP). |
+| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders GTA VI Leonida OS Home (3×4 multi-page + edge flip + `LB`/`RB` paging) / 2-Tab Music / 3-Tab Settings / Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer) & `Local\LarpPhoneHud` (`LPHD` native game overlay capsule for lyrics & App notifications), watches `Local\LarpPhoneStatus` (`LPST`), handles 11-key input hijack, and serves **Dual Named Pipes** (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket / dynamic `127.0.0.1:0` UI HTTP). |
 | `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: opens a dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install & desktop reordering, Profile settings, Music library, and App login windows — works both attached to a running OS host and standalone offline, **never launches external Chrome/Edge**. |
 | `larp-phone.exe webapp-host ...` | **Hidden WebApp Host** (spawned per running WebApp): hosts the app's VirtualHost (`http://<app_id>.larpphone.local/`), supervises optional managed local backend (`python`/`node`/`.exe`), injects frozen `window.larpPhoneApp` JS SDK bridged over `\\.\pipe\LarpPhoneCtrl`, and streams `512×1024` BGRA8 frames over `\\.\pipe\LarpPhoneFrame`. |
 | `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI App Manager**: install `.lpa` packages (local file or HTTPS URL), list installed apps, remove apps, or inspect/edit Profiles. |
@@ -32,6 +32,7 @@ In `app.json`, `runtime` defaults to `"webapp"`:
 
 See the full architecture & protocol specification:
 - [LarpPhone & LarpPhoneApp Architecture Specification](docs/larp-phone-app-architecture.md)
+- [Overlay Capsule, App Notification Protocol & 3-Tab Settings Design](docs/overlay-and-notification-design.md)
 - Reference WebApp examples:
   - [`examples/static-notes`](examples/static-notes/) — Mode 2 Static H5 WebApp
   - [`examples/python-backend-demo`](examples/python-backend-demo/) — Mode 3 Managed Python Backend WebApp (`port: 0` + VirtualHost)

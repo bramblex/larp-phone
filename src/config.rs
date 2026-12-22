@@ -124,15 +124,102 @@ fn default_music_volume() -> u8 {
     25
 }
 
+fn default_true_val() -> bool {
+    true
+}
+
+fn default_overlay_anchor() -> String {
+    "top_center".to_string()
+}
+
+fn default_overlay_scale_pct() -> u16 {
+    100
+}
+
+fn default_overlay_offset_y() -> i32 {
+    16
+}
+
+fn default_overlay_notify_duration_ms() -> u64 {
+    4000
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OverlayConfig {
+    #[serde(default = "default_true_val")]
+    pub enabled: bool,
+    #[serde(default = "default_true_val")]
+    pub show_lyrics: bool,
+    #[serde(default = "default_true_val")]
+    pub show_notifications: bool,
+    #[serde(default = "default_true_val")]
+    pub hide_lyrics_in_music_screen: bool,
+    /// Anchor corner/edge: `top_center` | `top_left` | `top_right` | `bottom_center` | `bottom_left` | `bottom_right`
+    #[serde(default = "default_overlay_anchor")]
+    pub anchor: String,
+    /// UI scale percentage (`50..=250`, default `100`)
+    #[serde(default = "default_overlay_scale_pct")]
+    pub scale_pct: u16,
+    /// Horizontal pixel offset from anchor (`-1200..=1200`, +right / -left)
+    #[serde(default)]
+    pub offset_x: i32,
+    /// Vertical pixel offset from anchor (`-1200..=1200`, +down / -up)
+    #[serde(default = "default_overlay_offset_y")]
+    pub offset_y: i32,
+    /// Default notification display duration in milliseconds (`1000..=15000`, default `4000`)
+    #[serde(default = "default_overlay_notify_duration_ms")]
+    pub notification_duration_ms: u64,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_lyrics: true,
+            show_notifications: true,
+            hide_lyrics_in_music_screen: true,
+            anchor: default_overlay_anchor(),
+            scale_pct: default_overlay_scale_pct(),
+            offset_x: 0,
+            offset_y: default_overlay_offset_y(),
+            notification_duration_ms: default_overlay_notify_duration_ms(),
+        }
+    }
+}
+
+impl OverlayConfig {
+    pub fn sanitize(&mut self) {
+        self.anchor = larp_phone_protocol::HudAnchor::from_str_lossy(&self.anchor)
+            .as_str()
+            .to_string();
+        self.scale_pct = self.scale_pct.clamp(50, 250);
+        self.offset_x = self.offset_x.clamp(-1200, 1200);
+        self.offset_y = self.offset_y.clamp(-1200, 1200);
+        self.notification_duration_ms = self.notification_duration_ms.clamp(1000, 15_000);
+    }
+}
+
 pub fn default_active_profile() -> String {
     "default".to_string()
+}
+
+pub fn default_theme() -> String {
+    "sunset".to_string()
+}
+
+pub fn normalize_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "midnight" => "midnight".to_string(),
+        "gold" => "gold".to_string(),
+        _ => "sunset".to_string(),
+    }
 }
 
 pub fn default_registry_url() -> String {
     "https://raw.githubusercontent.com/bramblex/larp-phone-apps/main/registry.json".to_string()
 }
 
-/// Unified runtime descriptor merging `apps/<id>/app.json` (or ephemeral WS attach) + user profile.
+/// Unified runtime descriptor merging `apps/<id>/app.json` (or ephemeral `LarpPhoneCtrl` attach) + user profile.
 #[derive(Clone, Debug, Serialize)]
 pub struct ResolvedApp {
     pub id: String,
@@ -148,6 +235,8 @@ pub struct ResolvedApp {
     pub launch_args: Vec<String>,
     pub launch_login_args: Vec<String>,
     pub launch_cwd: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launch_env: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +259,10 @@ pub struct PhoneConfig {
     pub server: ServerConfig,
     #[serde(default)]
     pub music: MusicConfig,
+    #[serde(default)]
+    pub overlay: OverlayConfig,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default, alias = "prefer_hub_on_open")]
     pub prefer_phone_on_open: bool,
     #[serde(default = "default_active_profile")]
@@ -187,6 +280,8 @@ impl Default for PhoneConfig {
         Self {
             server: ServerConfig::default(),
             music: MusicConfig::default(),
+            overlay: OverlayConfig::default(),
+            theme: default_theme(),
             prefer_phone_on_open: false,
             active_profile: default_active_profile(),
             apps_dir: String::new(),
@@ -238,6 +333,10 @@ impl PhoneConfig {
         }
     }
 
+    pub fn effective_theme(&self) -> String {
+        normalize_theme(&self.theme)
+    }
+
     pub fn load_or_default(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
@@ -252,6 +351,8 @@ impl PhoneConfig {
                 cfg.registry_url = default_registry_url();
             }
             cfg.music.volume = cfg.music.volume.min(100);
+            cfg.overlay.sanitize();
+            cfg.theme = normalize_theme(&cfg.theme);
             return cfg;
         }
         Self::default()

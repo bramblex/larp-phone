@@ -23,6 +23,8 @@ pub const LPS1_VERSION: u32 = 1;
 pub const LPST_MAGIC: [u8; 4] = *b"LPST";
 pub const LPST_VERSION: u32 = 1;
 pub const PHONE_PROTOCOL_VERSION: u32 = 1;
+/// Additive host feature flags advertised in `PhoneToAppMessage::Welcome`.
+pub const HOST_FEATURES: &[&str] = &["hud_overlay_v1", "notify_silent_tag"];
 
 pub const PIXEL_FORMAT_RGBA8: u32 = 0;
 pub const PIXEL_FORMAT_BGRA8: u32 = 1;
@@ -40,6 +42,225 @@ pub const SLOT_NONE: u32 = u32::MAX;
 
 pub const DEFAULT_STREAM_SHM: &str = r"Local\LarpPhoneStreamFB";
 pub const DEFAULT_STATUS_SHM: &str = r"Local\LarpPhoneStatus";
+pub const DEFAULT_HUD_SHM: &str = r"Local\LarpPhoneHud";
+
+pub const HUD_SHM_SIZE: usize = 4096;
+pub const HUD_HEADER_SIZE: usize = 64;
+pub const HUD_MAX_PAYLOAD_BYTES: usize = HUD_SHM_SIZE - HUD_HEADER_SIZE;
+pub const LPHD_MAGIC: [u8; 4] = *b"LPHD";
+pub const LPHD_VERSION: u32 = 1;
+pub const HUD_FLAG_VISIBLE: u32 = 1 << 0;
+pub const HUD_FLAG_IS_NOTIFICATION: u32 = 1 << 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudAnchor {
+    #[default]
+    TopCenter = 0,
+    TopLeft = 1,
+    TopRight = 2,
+    BottomCenter = 3,
+    BottomLeft = 4,
+    BottomRight = 5,
+}
+
+impl HudAnchor {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TopLeft,
+            2 => Self::TopRight,
+            3 => Self::BottomCenter,
+            4 => Self::BottomLeft,
+            5 => Self::BottomRight,
+            _ => Self::TopCenter,
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "top_left" | "tl" => Self::TopLeft,
+            "top_right" | "tr" => Self::TopRight,
+            "bottom_center" | "bottom_middle" | "bc" => Self::BottomCenter,
+            "bottom_left" | "bl" => Self::BottomLeft,
+            "bottom_right" | "br" => Self::BottomRight,
+            _ => Self::TopCenter,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopCenter => "top_center",
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::BottomCenter => "bottom_center",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPriority {
+    Low = 0,
+    #[default]
+    Normal = 1,
+    High = 2,
+}
+
+impl HudPriority {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Low,
+            2 => Self::High,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "high" | "urgent" => Self::High,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// Parses a `#RRGGBB` (or `RRGGBB`) hex string into `0x00RRGGBB`; returns `0` on invalid input.
+pub fn parse_hex_rgb(hex: &str) -> u32 {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return 0;
+    }
+    u32::from_str_radix(s, 16).unwrap_or(0) & 0x00FF_FFFF
+}
+
+/// Truncates `s` to at most `max_bytes` on a valid UTF-8 character boundary.
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Binary packet written into `Local\LarpPhoneHud` (`LPHD` v1) and read by `larp`'s native overlay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HudOverlayPacket {
+    pub seq: u64,
+    pub heartbeat_ms: u64,
+    pub visible: bool,
+    pub is_notification: bool,
+    pub anchor: HudAnchor,
+    pub priority: HudPriority,
+    pub scale_pct: u16,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub accent_rgb: u32,
+    pub tag: String,
+    pub line1: String,
+    pub line2: String,
+}
+
+impl HudOverlayPacket {
+    pub fn encode_into(&self, dst: &mut [u8; HUD_SHM_SIZE]) {
+        dst.fill(0);
+        let tag = truncate_utf8_bytes(self.tag.trim(), 256);
+        let line1 = truncate_utf8_bytes(self.line1.trim(), 1536);
+        let remain = HUD_MAX_PAYLOAD_BYTES.saturating_sub(tag.len() + line1.len());
+        let line2 = truncate_utf8_bytes(self.line2.trim(), remain.min(1536));
+
+        let mut flags = 0u32;
+        if self.visible {
+            flags |= HUD_FLAG_VISIBLE;
+        }
+        if self.is_notification {
+            flags |= HUD_FLAG_IS_NOTIFICATION;
+        }
+
+        let scale_pct = self.scale_pct.clamp(50, 250);
+        let offset_x = self.offset_x.clamp(-1200, 1200);
+        let offset_y = self.offset_y.clamp(-1200, 1200);
+
+        dst[0..4].copy_from_slice(&LPHD_MAGIC);
+        dst[4..8].copy_from_slice(&LPHD_VERSION.to_le_bytes());
+        dst[8..16].copy_from_slice(&self.seq.to_le_bytes());
+        dst[16..24].copy_from_slice(&self.heartbeat_ms.to_le_bytes());
+        dst[24..28].copy_from_slice(&flags.to_le_bytes());
+        dst[28] = self.anchor as u8;
+        dst[29] = self.priority as u8;
+        dst[30..32].copy_from_slice(&scale_pct.to_le_bytes());
+        dst[32..36].copy_from_slice(&offset_x.to_le_bytes());
+        dst[36..40].copy_from_slice(&offset_y.to_le_bytes());
+        dst[40..44].copy_from_slice(&(self.accent_rgb & 0x00FF_FFFF).to_le_bytes());
+        dst[44..48].copy_from_slice(&(line1.len() as u32).to_le_bytes());
+        dst[48..52].copy_from_slice(&(line2.len() as u32).to_le_bytes());
+        dst[52..56].copy_from_slice(&(tag.len() as u32).to_le_bytes());
+
+        let mut cursor = HUD_HEADER_SIZE;
+        dst[cursor..cursor + tag.len()].copy_from_slice(tag.as_bytes());
+        cursor += tag.len();
+        dst[cursor..cursor + line1.len()].copy_from_slice(line1.as_bytes());
+        cursor += line1.len();
+        dst[cursor..cursor + line2.len()].copy_from_slice(line2.as_bytes());
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() < HUD_HEADER_SIZE || raw[0..4] != LPHD_MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes(raw[4..8].try_into().ok()?);
+        if version != LPHD_VERSION {
+            return None;
+        }
+        let seq = u64::from_le_bytes(raw[8..16].try_into().ok()?);
+        let heartbeat_ms = u64::from_le_bytes(raw[16..24].try_into().ok()?);
+        let flags = u32::from_le_bytes(raw[24..28].try_into().ok()?);
+        let anchor = HudAnchor::from_u8(raw[28]);
+        let priority = HudPriority::from_u8(raw[29]);
+        let scale_pct = u16::from_le_bytes(raw[30..32].try_into().ok()?).clamp(50, 250);
+        let offset_x = i32::from_le_bytes(raw[32..36].try_into().ok()?).clamp(-1200, 1200);
+        let offset_y = i32::from_le_bytes(raw[36..40].try_into().ok()?).clamp(-1200, 1200);
+        let accent_rgb = u32::from_le_bytes(raw[40..44].try_into().ok()?) & 0x00FF_FFFF;
+        let line1_len = u32::from_le_bytes(raw[44..48].try_into().ok()?) as usize;
+        let line2_len = u32::from_le_bytes(raw[48..52].try_into().ok()?) as usize;
+        let tag_len = u32::from_le_bytes(raw[52..56].try_into().ok()?) as usize;
+
+        let total = HUD_HEADER_SIZE
+            .checked_add(tag_len)?
+            .checked_add(line1_len)?
+            .checked_add(line2_len)?;
+        if total > raw.len() {
+            return None;
+        }
+
+        let tag_start = HUD_HEADER_SIZE;
+        let l1_start = tag_start + tag_len;
+        let l2_start = l1_start + line1_len;
+        let tag = String::from_utf8_lossy(&raw[tag_start..l1_start]).into_owned();
+        let line1 = String::from_utf8_lossy(&raw[l1_start..l2_start]).into_owned();
+        let line2 = String::from_utf8_lossy(&raw[l2_start..total]).into_owned();
+
+        Some(Self {
+            seq,
+            heartbeat_ms,
+            visible: (flags & HUD_FLAG_VISIBLE) != 0,
+            is_notification: (flags & HUD_FLAG_IS_NOTIFICATION) != 0,
+            anchor,
+            priority,
+            scale_pct,
+            offset_x,
+            offset_y,
+            accent_rgb,
+            tag,
+            line1,
+            line2,
+        })
+    }
+}
 
 pub const VIRTUAL_HOST_DOMAIN: &str = "larpphone.local";
 pub const OS_VIRTUAL_HOST: &str = "os.larpphone.local";
@@ -129,7 +350,7 @@ impl LpstStatus {
     }
 }
 
-/// Optional LarpPhoneApp capabilities declared in `app.json` or WS `hello`.
+/// Optional LarpPhoneApp capabilities declared in `app.json` or `LarpPhoneCtrl` `hello`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppCapabilities {
     #[serde(default)]
@@ -192,18 +413,23 @@ pub enum AudioFocusAction {
     Release,
 }
 
-/// Messages sent from LarpPhone -> App over WebSocket.
+/// Messages sent from LarpPhone -> App over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
+/// Clients MUST ignore unknown `type` values and unknown JSON fields for forward compatibility.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PhoneToAppMessage {
     Welcome {
         protocol_version: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
         app_id: String,
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile_set: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<serde_json::Value>,
+        #[serde(default, alias = "profile", skip_serializing_if = "Option::is_none")]
+        settings: Option<serde_json::Value>,
     },
     Input {
         key: LogicalKey,
@@ -222,7 +448,8 @@ pub enum PhoneToAppMessage {
     },
 }
 
-/// Messages sent from App -> LarpPhone over WebSocket.
+/// Messages sent from App -> LarpPhone over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
+/// Host MUST ignore unknown `type` values and unknown JSON fields for forward compatibility.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AppToPhoneMessage {
@@ -271,6 +498,10 @@ pub enum AppToPhoneMessage {
         priority: Option<String>,
         #[serde(default)]
         duration_ms: Option<u64>,
+        #[serde(default)]
+        silent: Option<bool>,
+        #[serde(default)]
+        tag: Option<String>,
     },
     Pong {
         #[serde(default)]
@@ -444,9 +675,13 @@ pub struct AppEntrySpec {
     pub login_args: Vec<String>,
     #[serde(default)]
     pub cwd: String,
+    /// Optional environment variables injected into the native process (supports `{{data_dir}}`, `{{app_dir}}`, `{{<setting>}}`).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Schema-driven setting field types rendered in the LarpPhone Manager UI.
+/// Unknown future field types deserialize into `Unknown` so older hosts never reject newer manifests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingFieldType {
@@ -457,6 +692,8 @@ pub enum SettingFieldType {
     Select,
     Path,
     Secret,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -569,6 +806,8 @@ pub struct RegistryEntry {
     pub description: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default = "default_proto_ver")]
+    pub min_phone_protocol: u32,
     #[serde(default)]
     pub runtime: AppRuntime,
     #[serde(default)]
@@ -731,6 +970,76 @@ mod tests {
                 assert!(!repeat);
             }
             _ => panic!("unexpected variant"),
+        }
+    }
+
+    #[test]
+    fn hud_overlay_packet_roundtrip_and_utf8_truncation() {
+        let pkt = HudOverlayPacket {
+            seq: 42,
+            heartbeat_ms: 123_456,
+            visible: true,
+            is_notification: true,
+            anchor: HudAnchor::TopCenter,
+            priority: HudPriority::High,
+            scale_pct: 125,
+            offset_x: -40,
+            offset_y: 24,
+            accent_rgb: parse_hex_rgb("#ff2e93"),
+            tag: "红果短剧".into(),
+            line1: "新剧更新通知".into(),
+            line2: "第 12 集已上线".into(),
+        };
+        let mut buf = [0u8; HUD_SHM_SIZE];
+        pkt.encode_into(&mut buf);
+        let back = HudOverlayPacket::decode(&buf).expect("decode hud packet");
+        assert_eq!(back, pkt);
+        assert_eq!(back.accent_rgb, 0x00ff_2e93);
+
+        let long_cn = "歌词测试".repeat(600);
+        let trunc = truncate_utf8_bytes(&long_cn, 100);
+        assert!(trunc.len() <= 100);
+        assert!(std::str::from_utf8(trunc.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn forward_compat_unknown_setting_type_welcome_settings_and_lpf1_lps1_format_parity() {
+        assert_eq!(LPF1_FORMAT_RGBA8 as u32, PIXEL_FORMAT_RGBA8);
+        assert_eq!(LPF1_FORMAT_BGRA8 as u32, PIXEL_FORMAT_BGRA8);
+
+        let mf_json = r##"{
+            "schema_version": 1,
+            "id": "future-app",
+            "name": "Future",
+            "webapp": { "url": "/index.html" },
+            "settings_schema": [
+                { "key": "accent", "label": "Color", "type": "color_picker", "default": "#ff00ff" }
+            ],
+            "future_extra_field": { "nested": true }
+        }"##;
+        let mf: AppManifest = serde_json::from_str(mf_json).expect("older host must tolerate unknown setting type");
+        assert_eq!(mf.settings_schema[0].field_type, SettingFieldType::Unknown);
+
+        let welcome_new = PhoneToAppMessage::Welcome {
+            protocol_version: PHONE_PROTOCOL_VERSION,
+            host_version: Some("1.0.0-alpha.1".into()),
+            features: HOST_FEATURES.iter().map(|s| s.to_string()).collect(),
+            app_id: "demo".into(),
+            active: true,
+            profile_set: Some("default".into()),
+            settings: Some(serde_json::json!({ "volume": 50 })),
+        };
+        let encoded = serde_json::to_string(&welcome_new).unwrap();
+        assert!(encoded.contains(r#""settings":{"volume":50}"#));
+        assert!(encoded.contains(r#""host_version":"1.0.0-alpha.1""#));
+
+        let legacy_welcome = r#"{"type":"welcome","protocol_version":1,"app_id":"demo","active":true,"profile":{"volume":30}}"#;
+        let parsed: PhoneToAppMessage = serde_json::from_str(legacy_welcome).unwrap();
+        match parsed {
+            PhoneToAppMessage::Welcome { settings, .. } => {
+                assert_eq!(settings, Some(serde_json::json!({ "volume": 30 })));
+            }
+            _ => panic!("expected Welcome"),
         }
     }
 }

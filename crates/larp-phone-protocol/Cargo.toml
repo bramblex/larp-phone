@@ -1,6 +1,6 @@
 [package]
 name = "larp-phone-protocol"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 edition = "2024"
 description = "Shared LPS1/LPST SHM, LPH1/LPF1 frame pipe, LarpPhoneCtrl duplex NDJSON pipe, and AppManifest schema for LarpPhone"
 license = "GPL-3.0-only"
@@ -10,6 +10,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Memory",
     "Win32_System_Pipes",
 ] }

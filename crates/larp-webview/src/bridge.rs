@@ -137,11 +137,28 @@ fn handle_incoming(
 ) {
     match val.get("type").and_then(|v| v.as_str()) {
         Some("welcome") => {
+            let host_version = val
+                .get("host_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let features = val
+                .get("features")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if !host_version.is_empty() || !features.is_empty() {
+                let meta_payload = json!({
+                    "type": "welcome",
+                    "host_version": host_version,
+                    "features": features,
+                });
+                let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&meta_payload)));
+            }
             let profile_set = val
                 .get("profile_set")
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
-            if let Some(prof) = val.get("profile") {
+            if let Some(prof) = val.get("settings").or_else(|| val.get("profile")) {
                 maybe_reload_url(prof, cfg, last_settings, client, proxy, false);
                 *last_settings = prof.clone();
                 let payload = json!({

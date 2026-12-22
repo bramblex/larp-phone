@@ -1,5 +1,5 @@
 // Built-in `window.larpPhoneApp` SDK injected automatically by LarpPhone WebView2 runtime.
-// All outbound calls bridge over Rust IPC -> LarpPhone WebSocket (100% immune to site CSP).
+// All outbound calls bridge over Rust IPC -> `LarpPhoneCtrl` Named Pipe (100% immune to site CSP).
 (() => {
   if (window.larpPhoneApp) return;
 
@@ -9,6 +9,8 @@
   const profileListeners = new Set();
 
   let focused = Boolean(boot.focused);
+  let hostVersion = String(boot.hostVersion || '');
+  let features = Object.freeze(Array.isArray(boot.features) ? boot.features.map(String) : []);
   let profileSet = String(boot.profileSet || 'default');
   let profile = Object.assign({}, boot.profile || {});
   let autoAudioFocus = boot.autoAudioFocus !== false;
@@ -84,6 +86,8 @@
 
   const sdk = {
     get version() { return 1; },
+    get hostVersion() { return hostVersion; },
+    get features() { return features; },
     get appId() { return String(boot.appId || ''); },
     get origin() { return String(boot.origin || location.origin); },
     get width() { return Number(boot.width || 512); },
@@ -132,6 +136,8 @@
         badge_count: typeof opts.badgeCount === 'number' ? opts.badgeCount : undefined,
         priority: opts.priority || 'normal',
         duration_ms: typeof opts.durationMs === 'number' ? opts.durationMs : undefined,
+        silent: typeof opts.silent === 'boolean' ? opts.silent : undefined,
+        tag: typeof opts.tag === 'string' && opts.tag ? opts.tag : undefined,
       });
     },
     navigate(urlOrPath) {
@@ -186,6 +192,15 @@
           lifecycleListeners.forEach((fn) => {
             try { fn(st); } catch (_) {}
           });
+          break;
+        }
+        case 'welcome': {
+          if (typeof msg.host_version === 'string' && msg.host_version) {
+            hostVersion = msg.host_version;
+          }
+          if (Array.isArray(msg.features)) {
+            features = Object.freeze(msg.features.map(String));
+          }
           break;
         }
         case 'profile': {

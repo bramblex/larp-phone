@@ -41,13 +41,13 @@ In LarpPhone, **`runtime` defaults to `"webapp"`** — you write **ZERO streamin
 
 LarpPhone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`, `back`, `fn1`, `fn2`, `lb`, `rb`). System toggle (`R3` / `H`, sticky `prefer_phone_on_open`) and OS force-exit (`Hold B/Backspace` ≥ 550 ms, or `Hold R3/H` ≥ 550 ms when `disable_hold_exit: true`) are owned by LarpPhone and never forwarded.
 
-1. **App ID** (`id`): ASCII slug `^[A-Za-z0-9_-]{1,64}$`, never `music`, `os`, or `manager`.
+1. **App ID** (`id`): ASCII slug `^[A-Za-z0-9_-]{1,64}$`, never `music`, `settings`, `os`, or `manager`.
 2. **VirtualHost Origin**: Static and local-backend WebApps automatically run at permanent port-free origin **`http://<app_id>.larpphone.local/`** (Secure Context enabled). Even when `backend.port = 0` allocates a fresh free port every run, `localStorage`, `IndexedDB`, `Cookies`, and sessions **never break**.
-3. **Root `back` action**: Call `window.larpPhoneApp.exit('user_back')` (or send WS `exit` in native mode).
+3. **Root `back` action**: Call `window.larpPhoneApp.exit('user_back')` (or send `LarpPhoneCtrl` `exit` in native mode).
 4. **Login / desktop settings window**: Set `webapp.login_url` (e.g. `"https://..."` or `"/settings"`) so LarpPhone Manager renders **「打开登录/设置窗口」** sharing the exact same `apps/<id>/data/webview2` profile.
 5. **Settings schema**: Declare user-tunable fields in `settings_schema` (`string`, `number`, `bool`, `select`, `path`, `secret`). Use `webapp.reload_url_on_settings` when a setting alters `webapp.url` placeholders (`{{room_id}}`).
 
-### Step 3 — Implement Using `window.larpPhoneApp` (or Native WS + Named Pipe)
+### Step 3 — Implement Using `window.larpPhoneApp` (or Native Dual Named Pipes)
 
 For **Track 1 / 2 / 3 (WebApp)**:
 - Use `window.larpPhoneApp.onInput(({ key, phase, repeat }) => ...)` for 10-key control.
@@ -72,7 +72,7 @@ For **Track 4 (Explicit Native)**:
    ```powershell
    python <skill-dir>/scripts/mock_phone_verifier.py --manifest path/to/app.json --dump-png preview.png
    ```
-   Automatically spawns `larp-phone.exe webapp-host` (for default WebApps) or `entry.cmd` (for explicit Native apps), verifies WS handshake, `ping`/`pong`, `config_update`, `LPH1` handshake, live `512×1024` `LPF1` frame stream, 10-key `input`, `blur` frame silence, and `terminate` cleanup, saving `preview.png` for visual inspection.
+   Automatically spawns `larp-phone.exe webapp-host` (for default WebApps) or `entry.cmd` (for explicit Native apps), verifies `LarpPhoneCtrl` NDJSON handshake, `ping`/`pong`, `config_update`, `LPH1` handshake, live `512×1024` `LPF1` frame stream, 10-key `input`, `blur` frame silence, and `terminate` cleanup, saving `preview.png` for visual inspection.
 3. **Install into LarpPhone**:
    ```powershell
    larp-phone.exe app install path/to/<id>.lpa --config path/to/larp-phone.json

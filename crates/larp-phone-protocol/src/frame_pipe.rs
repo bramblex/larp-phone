@@ -14,8 +14,9 @@ pub const MAX_APP_ID_LEN: usize = 128;
 /// Fixed 16-byte frame header preceding each raw pixel buffer on `LARP_PHONE_FRAME_PIPE`.
 pub const LPF1_MAGIC: [u8; 4] = *b"LPF1";
 pub const LPF1_HEADER_SIZE: usize = 16;
-pub const LPF1_FORMAT_BGRA8: u8 = 0;
-pub const LPF1_FORMAT_RGBA8: u8 = 1;
+/// Matches `LPS1` (`PIXEL_FORMAT_RGBA8 = 0`, `PIXEL_FORMAT_BGRA8 = 1`).
+pub const LPF1_FORMAT_RGBA8: u8 = 0;
+pub const LPF1_FORMAT_BGRA8: u8 = 1;
 pub const LPF1_FLAG_FLIP_Y: u8 = 1 << 0;
 pub const MAX_FRAME_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
@@ -120,7 +121,7 @@ impl Lpf1FrameHeader {
         let format = raw[8];
         let flags = raw[9];
         let len = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
-        if width == 0 || height == 0 || format > LPF1_FORMAT_RGBA8 {
+        if width == 0 || height == 0 || format > LPF1_FORMAT_BGRA8 {
             return None;
         }
         let expected = (width as usize)

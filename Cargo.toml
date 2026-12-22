@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "larp-phone"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 edition = "2024"
 description = "LarpPhone — unified WebView2 in-game smartphone OS & LarpPhoneApp runtime for GTA VI (larp)"
 license = "GPL-3.0-only"

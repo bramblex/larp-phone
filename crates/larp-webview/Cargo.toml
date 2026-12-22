@@ -1,6 +1,6 @@
 [package]
 name = "larp-webview"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 edition = "2024"
 description = "Unified hidden system WebView2 streaming kernel, PAC VirtualHost router, backend supervisor, and window.larpPhoneApp SDK for LarpPhone"
 license = "GPL-3.0-only"

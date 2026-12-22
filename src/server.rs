@@ -6,7 +6,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use larp_phone_protocol::AppProfile;
+use larp_phone_protocol::{AppProfile, HudPriority};
 use serde::Deserialize;
 
 use crate::apps::{
@@ -51,6 +51,7 @@ pub fn build_router(shared: Arc<PhoneShared>) -> Router {
         .route("/api/phone/exit", post(api_phone_exit))
         .route("/api/phone/exit-app", post(api_phone_exit_app))
         .route("/api/phone/launch/{id}", post(api_phone_launch))
+        .route("/api/overlay/notify", post(api_overlay_notify))
         .with_state(shared)
 }
 
@@ -418,4 +419,51 @@ async fn api_phone_launch(
 ) -> impl IntoResponse {
     let _ = shared.cmd_tx.send(PhoneCommand::WebLaunchApp(id));
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct OverlayNotifyReq {
+    #[serde(default)]
+    app_id: Option<String>,
+    #[serde(default)]
+    app_name: Option<String>,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    accent: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+}
+
+async fn api_overlay_notify(
+    State(shared): State<Arc<PhoneShared>>,
+    Json(req): Json<OverlayNotifyReq>,
+) -> impl IntoResponse {
+    if req.title.trim().is_empty() && req.body.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "通知标题和内容不能同时为空" })),
+        );
+    }
+    let priority = req
+        .priority
+        .as_deref()
+        .map(HudPriority::from_str_lossy)
+        .unwrap_or(HudPriority::Normal);
+    let _ = shared.cmd_tx.send(PhoneCommand::PushNotification {
+        app_id: req.app_id,
+        app_name: req.app_name.unwrap_or_else(|| "LarpPhone".to_string()),
+        title: req.title,
+        body: req.body,
+        priority,
+        duration_ms: req.duration_ms,
+        accent: req.accent,
+        tag: req.tag,
+    });
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
 }

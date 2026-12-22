@@ -4,11 +4,12 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use larp_phone_protocol::shm::StatusReader;
+use larp_phone_protocol::shm::{HudShmWriter, StatusReader};
 use larp_phone_protocol::{
     AppCapabilities, AppProfile, AppRuntime, AppToPhoneMessage, AudioFocusAction,
-    DEFAULT_CTRL_PIPE, DEFAULT_HEIGHT, DEFAULT_STATUS_SHM, DEFAULT_WIDTH, FLAG_HIJACK_INPUT,
-    FLAG_HUB_READY, LifecycleState, LogicalKey, PHONE_PROTOCOL_VERSION, PhoneToAppMessage,
+    DEFAULT_CTRL_PIPE, DEFAULT_HEIGHT, DEFAULT_HUD_SHM, DEFAULT_STATUS_SHM, DEFAULT_WIDTH,
+    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HudAnchor, HudOverlayPacket, HudPriority, LifecycleState,
+    LogicalKey, PHONE_PROTOCOL_VERSION, PhoneToAppMessage, parse_hex_rgb,
 };
 use larp_webview::OsWebViewHandle;
 use serde::Serialize;
@@ -159,6 +160,17 @@ impl AppProcessManager {
         dead
     }
 
+    fn kill_app(&mut self, id: &str) -> bool {
+        if let Some((mut child, _assigned)) = self.children.remove(id) {
+            kill_process_tree_fallback(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        } else {
+            false
+        }
+    }
+
     fn shutdown_all(&mut self) {
         if !self.children.is_empty() {
             let deadline = Instant::now() + SHUTDOWN_GRACE_TIMEOUT;
@@ -218,6 +230,7 @@ pub enum PhoneState {
 pub enum HomeView {
     Desktop,
     Music,
+    Settings,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -265,7 +278,89 @@ pub enum PhoneCommand {
     WebForceExitApp,
     WebLaunchApp(String),
     WebOpenLogin(String),
+    PushNotification {
+        app_id: Option<String>,
+        app_name: String,
+        title: String,
+        body: String,
+        priority: HudPriority,
+        duration_ms: Option<u64>,
+        accent: Option<String>,
+        tag: Option<String>,
+    },
     Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MusicTab {
+    Player,
+    Settings,
+}
+
+const MUSIC_SETTINGS_COUNT: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsTab {
+    Overlay,
+    System,
+    Apps,
+}
+
+impl SettingsTab {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::System => "system",
+            Self::Apps => "apps",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Overlay => Self::System,
+            Self::System => Self::Apps,
+            Self::Apps => Self::Overlay,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Overlay => Self::Apps,
+            Self::System => Self::Overlay,
+            Self::Apps => Self::System,
+        }
+    }
+}
+
+struct SettingsUiState {
+    tab: SettingsTab,
+    focus: usize,
+    app_detail_id: Option<String>,
+    app_detail_focus: usize,
+}
+
+impl Default for SettingsUiState {
+    fn default() -> Self {
+        Self {
+            tab: SettingsTab::Overlay,
+            focus: 0,
+            app_detail_id: None,
+            app_detail_focus: 0,
+        }
+    }
+}
+
+const OVERLAY_SETTINGS_COUNT: usize = 7;
+const SYSTEM_TAB_SETTINGS_COUNT: usize = 4;
+
+#[derive(Clone, Debug)]
+struct ActiveHudNotification {
+    app_name: String,
+    title: String,
+    body: String,
+    priority: HudPriority,
+    accent_rgb: u32,
+    expires_at: Instant,
 }
 
 struct LiveApp {
@@ -330,6 +425,7 @@ struct OsTileDto {
     has_icon: bool,
     connected: bool,
     is_music: bool,
+    is_settings: bool,
     badge_count: u32,
 }
 
@@ -345,6 +441,17 @@ pub fn run_phone_loop(
     let frame_bytes = width * height * 4;
 
     let mut status_reader = StatusReader::new(opts.status_shm.clone());
+    let mut hud_writer = match HudShmWriter::create(DEFAULT_HUD_SHM) {
+        Ok(w) => Some(w),
+        Err(err) => {
+            tracing::warn!("failed to create HUD overlay SHM {}: {}", DEFAULT_HUD_SHM, err);
+            None
+        }
+    };
+    let mut active_hud_notif: Option<ActiveHudNotification> = None;
+    let mut last_hud_packet: Option<HudOverlayPacket> = None;
+    let mut last_hud_sync = Instant::now() - Duration::from_secs(1);
+    let mut last_hud_heartbeat = Instant::now() - Duration::from_secs(1);
     let mut poller = InputPoller::new(opts.always_open, opts.watch_pid);
 
     let mut state = if opts.always_open {
@@ -354,6 +461,9 @@ pub fn run_phone_loop(
     };
     let mut prefer_phone_on_open = shared.snapshot_config().prefer_phone_on_open;
     let mut view = HomeView::Desktop;
+    let mut music_tab = MusicTab::Player;
+    let mut music_settings_focus: usize = 0;
+    let mut settings_ui = SettingsUiState::default();
     let mut home_focus: usize = 0;
     let mut active_app_id: Option<String> = None;
     let mut grace_until: Option<Instant> = None;
@@ -408,6 +518,11 @@ pub fn run_phone_loop(
                 toast = None;
             }
         }
+        if let Some(notif) = &active_hud_notif {
+            if now >= notif.expires_at {
+                active_hud_notif = None;
+            }
+        }
 
         // 0. Periodic dynamic workspace scan (`apps/` & `profiles/`)
         if now.saturating_duration_since(last_workspace_scan) >= WORKSPACE_SCAN_INTERVAL {
@@ -449,10 +564,14 @@ pub fn run_phone_loop(
                     if new_cfg.active_profile.trim().is_empty() {
                         new_cfg.active_profile = "default".into();
                     }
+                    new_cfg.music.volume = new_cfg.music.volume.min(100);
+                    new_cfg.overlay.sanitize();
+                    new_cfg.theme = crate::config::normalize_theme(&new_cfg.theme);
                     prefer_phone_on_open = new_cfg.prefer_phone_on_open;
                     shared.music.reload_config(&new_cfg.music);
                     let _ = new_cfg.save(&shared.config_path);
                     *shared.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
+                    last_hud_packet = None;
                     resolved_cache = refresh_resolved_and_sync(
                         &shared,
                         &live_apps,
@@ -591,10 +710,15 @@ pub fn run_phone_loop(
                         && state == PhoneState::AppActive;
                     let _ = tx.send(PhoneToAppMessage::Welcome {
                         protocol_version: PHONE_PROTOCOL_VERSION,
+                        host_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                        features: larp_phone_protocol::HOST_FEATURES
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect(),
                         app_id: app_id.clone(),
                         active: is_active,
                         profile_set: Some(active_set),
-                        profile: Some(effective_settings),
+                        settings: Some(effective_settings),
                     });
                     if is_active {
                         sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
@@ -638,8 +762,10 @@ pub fn run_phone_loop(
                         title,
                         body,
                         badge_count,
+                        priority,
                         duration_ms,
-                        ..
+                        silent,
+                        tag: _tag,
                     } => {
                         let is_fg = active_app_id.as_deref() == Some(app_id.as_str())
                             && state == PhoneState::AppActive;
@@ -652,12 +778,42 @@ pub fn run_phone_loop(
                         } else if !is_fg {
                             *unread_badges.entry(app_id.clone()).or_insert(0) += 1;
                         }
-                        let banner = if body.trim().is_empty() {
-                            title
-                        } else {
-                            format!("{}: {}", title, body)
-                        };
-                        show_toast(&mut toast, banner, duration_ms.unwrap_or(2400));
+                        let is_silent = silent.unwrap_or(false);
+                        let cfg_snap = shared.snapshot_config();
+                        let effective_ms = duration_ms
+                            .unwrap_or(cfg_snap.overlay.notification_duration_ms)
+                            .clamp(1000, 15_000);
+                        if !is_silent && (!title.trim().is_empty() || !body.trim().is_empty()) {
+                            let entry = resolved_cache.iter().find(|a| a.id == app_id);
+                            let app_name = entry
+                                .map(|e| e.name.clone())
+                                .or_else(|| live_apps.get(&app_id).and_then(|a| a.meta.display_name.clone()))
+                                .unwrap_or_else(|| app_id.clone());
+                            let accent_rgb = entry
+                                .map(|e| parse_hex_rgb(&e.accent))
+                                .filter(|&c| c != 0)
+                                .unwrap_or(0x00ff_2e93);
+                            let prio = priority
+                                .as_deref()
+                                .map(HudPriority::from_str_lossy)
+                                .unwrap_or(HudPriority::Normal);
+                            active_hud_notif = Some(ActiveHudNotification {
+                                app_name,
+                                title: title.trim().to_string(),
+                                body: body.trim().to_string(),
+                                priority: prio,
+                                accent_rgb,
+                                expires_at: Instant::now() + Duration::from_millis(effective_ms),
+                            });
+                            last_hud_packet = None;
+
+                            let banner = if body.trim().is_empty() {
+                                title
+                            } else {
+                                format!("{}: {}", title, body)
+                            };
+                            show_toast(&mut toast, banner, effective_ms.min(3500));
+                        }
                         resolved_cache = refresh_resolved_and_sync(
                             &shared,
                             &live_apps,
@@ -736,6 +892,9 @@ pub fn run_phone_loop(
                     if app_id == "music" {
                         state = PhoneState::PhoneHome;
                         view = HomeView::Music;
+                    } else if app_id == "settings" {
+                        state = PhoneState::PhoneHome;
+                        view = HomeView::Settings;
                     } else if let Some(entry) = resolved_cache
                         .iter()
                         .find(|a| a.id == app_id && a.enabled)
@@ -769,6 +928,52 @@ pub fn run_phone_loop(
                         spawn_app_login_window(&entry, &opts.ctrl_pipe, &spawned);
                         show_toast(&mut toast, format!("已打开 {} 登录/设置窗口", entry.name), 1600);
                     }
+                }
+                PhoneCommand::PushNotification {
+                    app_id,
+                    app_name,
+                    title,
+                    body,
+                    priority,
+                    duration_ms,
+                    accent,
+                    tag: _tag,
+                } => {
+                    let cfg_snap = shared.snapshot_config();
+                    let effective_ms = duration_ms
+                        .unwrap_or(cfg_snap.overlay.notification_duration_ms)
+                        .clamp(1000, 15_000);
+                    let resolved_entry = app_id
+                        .as_deref()
+                        .and_then(|id| resolved_cache.iter().find(|a| a.id == id));
+                    let source_name = if !app_name.trim().is_empty() {
+                        app_name.trim().to_string()
+                    } else if let Some(e) = resolved_entry {
+                        e.name.clone()
+                    } else {
+                        "LarpPhone".to_string()
+                    };
+                    let accent_rgb = accent
+                        .as_deref()
+                        .map(parse_hex_rgb)
+                        .filter(|&c| c != 0)
+                        .or_else(|| resolved_entry.map(|e| parse_hex_rgb(&e.accent)).filter(|&c| c != 0))
+                        .unwrap_or(0x00ff_2e93);
+                    active_hud_notif = Some(ActiveHudNotification {
+                        app_name: source_name,
+                        title: title.trim().to_string(),
+                        body: body.trim().to_string(),
+                        priority,
+                        accent_rgb,
+                        expires_at: Instant::now() + Duration::from_millis(effective_ms),
+                    });
+                    last_hud_packet = None;
+                    let banner = if body.trim().is_empty() {
+                        title
+                    } else {
+                        format!("{}: {}", title, body)
+                    };
+                    show_toast(&mut toast, banner, effective_ms.min(3500));
                 }
             }
         }
@@ -941,7 +1146,36 @@ pub fn run_phone_loop(
                                 }
                             }
                             HomeView::Music => {
-                                handle_music_key(key, &mut view, &shared.music);
+                                if handle_music_key(
+                                    key,
+                                    &mut view,
+                                    &mut music_tab,
+                                    &mut music_settings_focus,
+                                    &shared,
+                                    &mut toast,
+                                ) {
+                                    last_hud_packet = None;
+                                }
+                            }
+                            HomeView::Settings => {
+                                let action = handle_settings_key(
+                                    key,
+                                    &mut view,
+                                    &mut settings_ui,
+                                    &mut prefer_phone_on_open,
+                                    &shared,
+                                    &mut resolved_cache,
+                                    &mut live_apps,
+                                    &mut spawned,
+                                    &mut unread_badges,
+                                    &mut last_pushed_settings,
+                                    &opts.ctrl_pipe,
+                                    frame_coord.pipe_name(),
+                                    &mut toast,
+                                );
+                                if action {
+                                    last_hud_packet = None;
+                                }
                             }
                         }
                     }
@@ -986,19 +1220,39 @@ pub fn run_phone_loop(
                     let total_pages = tiles.len().div_ceil(HOME_PAGE_SIZE).max(1);
                     let page = home_focus / HOME_PAGE_SIZE;
                     let cfg = shared.snapshot_config();
+                    let active_prof = cfg.effective_active_profile();
+                    let profile_sets = list_profile_sets(
+                        &cfg.resolve_profiles_dir(&shared.config_path),
+                        &active_prof,
+                    );
+                    let settings_dto = if view == HomeView::Settings {
+                        build_settings_dto(&cfg, &profile_sets, &resolved_cache, &settings_ui)
+                    } else {
+                        serde_json::Value::Null
+                    };
                     let ui_payload = serde_json::json!({
                         "screen": match view {
                             HomeView::Desktop => "desktop",
                             HomeView::Music => "music",
+                            HomeView::Settings => "settings",
                         },
+                        "theme": cfg.effective_theme(),
                         "clock": current_clock_hhmm(),
-                        "active_profile": cfg.effective_active_profile(),
+                        "active_profile": active_prof,
                         "tiles": tiles,
                         "focus": home_focus,
                         "page": page,
                         "total_pages": total_pages,
                         "page_size": HOME_PAGE_SIZE,
                         "music": shared.music.snapshot(),
+                        "music_tab": match music_tab {
+                            MusicTab::Player => "player",
+                            MusicTab::Settings => "settings",
+                        },
+                        "music_settings_focus": music_settings_focus,
+                        "overlay_enabled": cfg.overlay.enabled,
+                        "overlay_show_lyrics": cfg.overlay.show_lyrics,
+                        "settings": settings_dto,
                         "toast": toast_text,
                         "hold_progress": serde_json::Value::Null,
                         "hold_exit_uses_r3": hold_uses_r3,
@@ -1060,15 +1314,22 @@ pub fn run_phone_loop(
                             .map(|e| e.name.as_str())
                             .or_else(|| live_apps.get(app_id).and_then(|a| a.meta.display_name.as_deref()))
                             .unwrap_or(app_id);
-                        let accent = entry.map(|e| e.accent.as_str()).unwrap_or("#3b82f6");
+                        let accent = entry.map(|e| e.accent.as_str()).unwrap_or("#ff2e93");
+                        let loading_has_icon = entry
+                            .map(|e| !e.icon_path.trim().is_empty() && Path::new(&e.icon_path).is_file())
+                            .unwrap_or(false);
                         let status_line = if live_apps.contains_key(app_id) {
-                            "应用已连接，等待画面推流..."
+                            "应用已连接，等待画面..."
                         } else {
-                            "正在启动应用并建立连接..."
+                            "正在启动应用..."
                         };
                         let ld_payload = serde_json::json!({
                             "screen": "loading",
+                            "theme": shared.snapshot_config().effective_theme(),
                             "clock": current_clock_hhmm(),
+                            "music_playing": shared.music.snapshot().playing,
+                            "loading_id": app_id,
+                            "loading_has_icon": loading_has_icon,
                             "loading_name": app_name,
                             "loading_status": status_line,
                             "loading_accent": accent,
@@ -1090,6 +1351,58 @@ pub fn run_phone_loop(
                         frame_coord.refresh_os_heartbeat(FLAG_HUB_READY | FLAG_HIJACK_INPUT, last_os_frame_seq > 0);
                         last_heartbeat = now;
                     }
+                }
+            }
+        }
+
+        // 5b. Sync native game overlay (`Local\LarpPhoneHud`) — hidden while LarpPhone is open,
+        // except live preview when the user is actively adjusting Overlay in Settings -> Overlay tab.
+        if let Some(ref mut hw) = hud_writer {
+            if last_hud_packet.is_none()
+                || now.saturating_duration_since(last_hud_sync) >= Duration::from_millis(100)
+            {
+                last_hud_sync = now;
+                let cfg_snap = shared.snapshot_config();
+                let music_snap = shared.music.snapshot();
+                let phone_open = matches!(state, PhoneState::PhoneHome | PhoneState::AppActive);
+                let live_preview = state == PhoneState::PhoneHome
+                    && view == HomeView::Settings
+                    && settings_ui.tab == SettingsTab::Overlay
+                    && settings_ui.app_detail_id.is_none();
+                let desired = build_hud_packet(
+                    &cfg_snap.overlay,
+                    active_hud_notif.as_ref(),
+                    &music_snap,
+                    phone_open,
+                    live_preview,
+                );
+                let changed = match &last_hud_packet {
+                    Some(prev) => {
+                        prev.visible != desired.visible
+                            || prev.is_notification != desired.is_notification
+                            || prev.anchor != desired.anchor
+                            || prev.priority != desired.priority
+                            || prev.scale_pct != desired.scale_pct
+                            || prev.offset_x != desired.offset_x
+                            || prev.offset_y != desired.offset_y
+                            || prev.accent_rgb != desired.accent_rgb
+                            || prev.tag != desired.tag
+                            || prev.line1 != desired.line1
+                            || prev.line2 != desired.line2
+                    }
+                    None => true,
+                };
+                if changed {
+                    let mut to_send = desired.clone();
+                    to_send.heartbeat_ms = now_unix_ms();
+                    hw.publish(&to_send);
+                    last_hud_packet = Some(desired);
+                    last_hud_heartbeat = now;
+                } else if desired.visible
+                    && now.saturating_duration_since(last_hud_heartbeat) >= Duration::from_millis(500)
+                {
+                    hw.refresh_heartbeat(now_unix_ms());
+                    last_hud_heartbeat = now;
                 }
             }
         }
@@ -1120,6 +1433,9 @@ pub fn run_phone_loop(
         std::thread::sleep(Duration::from_millis(12));
     }
 
+    if let Some(ref mut hw) = hud_writer {
+        hw.hide(now_unix_ms());
+    }
     frame_coord.shutdown();
     os_webview.shutdown();
     spawned.shutdown_all();
@@ -1409,16 +1725,30 @@ fn inject_app_runtime_env(cmd: &mut Command, entry: &ResolvedApp) {
             let cwd = entry.launch_cwd.trim();
             if cwd.is_empty() { None } else { Some(cwd) }
         });
+    let mut data_dir_str = String::new();
+    let mut app_dir_str = String::new();
     if let Some(root) = app_root {
         let data_dir = Path::new(root).join("data");
         let webview_dir = data_dir.join("webview2");
         let _ = std::fs::create_dir_all(&data_dir);
+        app_dir_str = root.to_string();
+        data_dir_str = data_dir.to_string_lossy().to_string();
         cmd.env("LARP_PHONE_APP_DIR", root)
             .env("LARP_PHONE_DATA_DIR", &data_dir)
             .env("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
     }
     if let Some(ref prof_path) = entry.profile_path {
         cmd.env("LARP_PHONE_PROFILE_PATH", prof_path);
+    }
+    for (k, v) in &entry.launch_env {
+        let rendered = larp_phone_protocol::render_template(
+            v,
+            &entry.effective_settings,
+            None,
+            &data_dir_str,
+            &app_dir_str,
+        );
+        cmd.env(k, rendered);
     }
 }
 
@@ -1453,6 +1783,8 @@ fn handle_desktop_key(
             if let Some(tile) = tiles.get(*focus) {
                 if tile.is_music {
                     *view = HomeView::Music;
+                } else if tile.is_settings {
+                    *view = HomeView::Settings;
                 } else if let Some(entry) = resolved.iter().find(|a| a.id == tile.id && a.enabled) {
                     launch_app(
                         entry,
@@ -1500,16 +1832,697 @@ fn set_prefer_phone_on_open(shared: &PhoneShared, slot: &mut bool, val: bool) {
     }
 }
 
-fn handle_music_key(key: LogicalKey, view: &mut HomeView, music: &MusicEngine) {
+/// Handles keys in the 2-tab Music App (`Player` / `Settings`, switched via `LB`/`RB`).
+/// Returns `true` if overlay config changed and HUD should refresh immediately.
+fn handle_music_key(
+    key: LogicalKey,
+    view: &mut HomeView,
+    tab: &mut MusicTab,
+    settings_focus: &mut usize,
+    shared: &PhoneShared,
+    toast: &mut Option<(String, Instant)>,
+) -> bool {
     match key {
-        LogicalKey::Up => music.move_focus(-1),
-        LogicalKey::Down => music.move_focus(1),
-        LogicalKey::Left | LogicalKey::Lb => music.prev(),
-        LogicalKey::Right | LogicalKey::Rb => music.next(),
-        LogicalKey::Confirm => music.play_focused(),
-        LogicalKey::Back => *view = HomeView::Desktop,
-        LogicalKey::Fn1 => music.cycle_mode(),
-        LogicalKey::Fn2 => music.step_volume(),
+        LogicalKey::Back => {
+            *tab = MusicTab::Player;
+            *view = HomeView::Desktop;
+            return false;
+        }
+        LogicalKey::Lb => {
+            *tab = match *tab {
+                MusicTab::Player => MusicTab::Settings,
+                MusicTab::Settings => MusicTab::Player,
+            };
+            return false;
+        }
+        LogicalKey::Rb => {
+            *tab = match *tab {
+                MusicTab::Player => MusicTab::Settings,
+                MusicTab::Settings => MusicTab::Player,
+            };
+            return false;
+        }
+        _ => {}
+    }
+
+    match *tab {
+        MusicTab::Player => {
+            match key {
+                LogicalKey::Up => shared.music.move_focus(-1),
+                LogicalKey::Down => shared.music.move_focus(1),
+                LogicalKey::Left => shared.music.prev(),
+                LogicalKey::Right => shared.music.next(),
+                LogicalKey::Confirm => {
+                    let snap = shared.music.snapshot();
+                    if snap.playing_idx == Some(snap.focus_idx) {
+                        shared.music.toggle();
+                    } else {
+                        shared.music.play_focused();
+                    }
+                }
+                LogicalKey::Fn1 => shared.music.toggle(),
+                LogicalKey::Fn2 => shared.music.next(),
+                _ => {}
+            }
+            false
+        }
+        MusicTab::Settings => match key {
+            LogicalKey::Up => {
+                *settings_focus = (*settings_focus + MUSIC_SETTINGS_COUNT - 1) % MUSIC_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Down => {
+                *settings_focus = (*settings_focus + 1) % MUSIC_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Left | LogicalKey::Right | LogicalKey::Confirm => match *settings_focus {
+                // 0: Toggle in-game top lyric capsule
+                0 => {
+                    let next_val = {
+                        let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+                        cfg.overlay.show_lyrics = !cfg.overlay.show_lyrics;
+                        let val = cfg.overlay.show_lyrics;
+                        let _ = cfg.save(&shared.config_path);
+                        val
+                    };
+                    *toast = Some((
+                        if next_val {
+                            "已开启游戏内顶部歌词".to_string()
+                        } else {
+                            "已关闭游戏内顶部歌词".to_string()
+                        },
+                        Instant::now() + Duration::from_millis(1400),
+                    ));
+                    true
+                }
+                // 1: Playback mode
+                1 => {
+                    shared.music.cycle_mode();
+                    false
+                }
+                // 2: Music volume (-5% / +5% / step)
+                2 => {
+                    let cur = shared.music.snapshot().volume;
+                    let next = match key {
+                        LogicalKey::Left => cur.saturating_sub(5),
+                        LogicalKey::Right => (cur + 5).min(100),
+                        _ => {
+                            shared.music.step_volume();
+                            return false;
+                        }
+                    };
+                    shared.music.set_volume(next);
+                    false
+                }
+                // 3: Rescan local music folder
+                3 => {
+                    if key == LogicalKey::Confirm {
+                        shared.music.rescan();
+                        *toast = Some((
+                            "已重新扫描本地曲库".to_string(),
+                            Instant::now() + Duration::from_millis(1500),
+                        ));
+                    }
+                    false
+                }
+                _ => false,
+            },
+            _ => false,
+        },
+    }
+}
+
+fn build_hud_packet(
+    ov: &crate::config::OverlayConfig,
+    notif: Option<&ActiveHudNotification>,
+    music: &MusicSnapshot,
+    phone_open: bool,
+    live_preview: bool,
+) -> HudOverlayPacket {
+    let anchor = HudAnchor::from_str_lossy(&ov.anchor);
+    let scale_pct = ov.scale_pct.clamp(50, 250);
+    let offset_x = ov.offset_x.clamp(-1200, 1200);
+    let offset_y = ov.offset_y.clamp(-1200, 1200);
+
+    // Hide the game-screen capsule whenever LarpPhone is open, except while tuning Overlay in Settings
+    if !ov.enabled || (phone_open && !live_preview) {
+        return HudOverlayPacket {
+            visible: false,
+            anchor,
+            scale_pct,
+            offset_x,
+            offset_y,
+            ..HudOverlayPacket::default()
+        };
+    }
+
+    if ov.show_notifications {
+        if let Some(n) = notif {
+            let single_line = match (n.title.is_empty(), n.body.is_empty()) {
+                (false, false) => format!("{} · {}", n.title, n.body),
+                (false, true) => n.title.clone(),
+                (true, false) => n.body.clone(),
+                (true, true) => String::new(),
+            };
+            if !single_line.is_empty() {
+                return HudOverlayPacket {
+                    seq: 0,
+                    heartbeat_ms: 0,
+                    visible: true,
+                    is_notification: true,
+                    anchor,
+                    priority: n.priority,
+                    scale_pct,
+                    offset_x,
+                    offset_y,
+                    accent_rgb: n.accent_rgb,
+                    tag: n.app_name.clone(),
+                    line1: single_line,
+                    line2: String::new(),
+                };
+            }
+        }
+    }
+
+    if ov.show_lyrics && music.playing {
+        let lyric = music
+            .current_lyric_idx
+            .and_then(|idx| music.lyrics.get(idx))
+            .map(|l| l.text.trim())
+            .filter(|s| !s.is_empty());
+        let title = music.title.trim();
+        let text = lyric.unwrap_or(title);
+        if !text.is_empty() {
+            return HudOverlayPacket {
+                seq: 0,
+                heartbeat_ms: 0,
+                visible: true,
+                is_notification: false,
+                anchor,
+                priority: HudPriority::Normal,
+                scale_pct,
+                offset_x,
+                offset_y,
+                accent_rgb: 0x00ff_2e93,
+                tag: "♫".to_string(),
+                line1: text.to_string(),
+                line2: String::new(),
+            };
+        }
+    }
+
+    if live_preview {
+        return HudOverlayPacket {
+            seq: 0,
+            heartbeat_ms: 0,
+            visible: true,
+            is_notification: false,
+            anchor,
+            priority: HudPriority::Normal,
+            scale_pct,
+            offset_x,
+            offset_y,
+            accent_rgb: 0x00ff_2e93,
+            tag: "♫".to_string(),
+            line1: "LarpPhone 胶囊位置与大小预览".to_string(),
+            line2: String::new(),
+        };
+    }
+
+    HudOverlayPacket {
+        visible: false,
+        anchor,
+        scale_pct,
+        offset_x,
+        offset_y,
+        ..HudOverlayPacket::default()
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn quick_editable_fields(app: &ResolvedApp) -> Vec<&larp_phone_protocol::SettingSchemaField> {
+    use larp_phone_protocol::SettingFieldType;
+    app.settings_schema
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.field_type,
+                SettingFieldType::Bool | SettingFieldType::Select | SettingFieldType::Number
+            )
+        })
+        .collect()
+}
+
+fn anchor_default_offset(anchor: HudAnchor) -> (i32, i32) {
+    match anchor {
+        HudAnchor::TopLeft => (16, 16),
+        HudAnchor::TopCenter => (0, 16),
+        HudAnchor::TopRight => (-16, 16),
+        HudAnchor::BottomLeft => (16, -16),
+        HudAnchor::BottomCenter => (0, -16),
+        HudAnchor::BottomRight => (-16, -16),
+    }
+}
+
+fn build_settings_dto(
+    cfg: &PhoneConfig,
+    profile_sets: &[String],
+    resolved: &[ResolvedApp],
+    ui: &SettingsUiState,
+) -> serde_json::Value {
+    let app_detail = ui.app_detail_id.as_deref().and_then(|id| {
+        let app = resolved.iter().find(|a| a.id == id)?;
+        let fields: Vec<serde_json::Value> = quick_editable_fields(app)
+            .into_iter()
+            .map(|f| {
+                let val = app
+                    .effective_settings
+                    .get(&f.key)
+                    .cloned()
+                    .unwrap_or_else(|| f.default.clone());
+                serde_json::json!({
+                    "key": f.key,
+                    "label": if f.label.is_empty() { &f.key } else { &f.label },
+                    "type": f.field_type,
+                    "value": val,
+                    "min": f.min,
+                    "max": f.max,
+                })
+            })
+            .collect();
+        Some(serde_json::json!({
+            "id": app.id,
+            "name": app.name,
+            "focus": ui.app_detail_focus,
+            "fields": fields,
+        }))
+    });
+
+    let apps_list: Vec<serde_json::Value> = resolved
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id,
+                "name": a.name,
+                "connected": a.connected,
+                "enabled": a.enabled,
+                "editable_count": quick_editable_fields(a).len(),
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "tab": ui.tab.as_str(),
+        "focus": ui.focus,
+        "overlay": cfg.overlay,
+        "theme": cfg.effective_theme(),
+        "prefer_phone_on_open": cfg.prefer_phone_on_open,
+        "active_profile": cfg.effective_active_profile(),
+        "profile_count": profile_sets.len(),
+        "apps": apps_list,
+        "app_detail": app_detail,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_settings_key(
+    key: LogicalKey,
+    view: &mut HomeView,
+    ui: &mut SettingsUiState,
+    prefer_phone_on_open: &mut bool,
+    shared: &PhoneShared,
+    resolved_cache: &mut Vec<ResolvedApp>,
+    live_apps: &mut HashMap<String, LiveApp>,
+    spawned: &mut AppProcessManager,
+    unread_badges: &mut HashMap<String, u32>,
+    last_pushed_settings: &mut HashMap<String, (String, serde_json::Value)>,
+    ctrl_pipe: &str,
+    frame_pipe: &str,
+    toast: &mut Option<(String, Instant)>,
+) -> bool {
+    // Sub-view: per-App quick settings
+    if let Some(app_id) = ui.app_detail_id.clone() {
+        let Some(app_snapshot) = resolved_cache.iter().find(|a| a.id == app_id).cloned() else {
+            ui.app_detail_id = None;
+            return false;
+        };
+        let fields = quick_editable_fields(&app_snapshot);
+        if fields.is_empty() || key == LogicalKey::Back {
+            ui.app_detail_id = None;
+            ui.app_detail_focus = 0;
+            return false;
+        }
+        let count = fields.len();
+        ui.app_detail_focus = ui.app_detail_focus.min(count - 1);
+        match key {
+            LogicalKey::Up => {
+                ui.app_detail_focus = (ui.app_detail_focus + count - 1) % count;
+            }
+            LogicalKey::Down => {
+                ui.app_detail_focus = (ui.app_detail_focus + 1) % count;
+            }
+            LogicalKey::Left | LogicalKey::Right | LogicalKey::Confirm => {
+                let field = fields[ui.app_detail_focus];
+                let cur_val = app_snapshot
+                    .effective_settings
+                    .get(&field.key)
+                    .cloned()
+                    .unwrap_or_else(|| field.default.clone());
+                let next_val = match field.field_type {
+                    larp_phone_protocol::SettingFieldType::Bool => {
+                        serde_json::Value::Bool(!cur_val.as_bool().unwrap_or(false))
+                    }
+                    larp_phone_protocol::SettingFieldType::Select => {
+                        if field.options.is_empty() {
+                            cur_val
+                        } else {
+                            let cur_s = cur_val.as_str().unwrap_or("");
+                            let idx = field.options.iter().position(|o| o == cur_s).unwrap_or(0);
+                            let next_idx = if key == LogicalKey::Left {
+                                (idx + field.options.len() - 1) % field.options.len()
+                            } else {
+                                (idx + 1) % field.options.len()
+                            };
+                            serde_json::Value::String(field.options[next_idx].clone())
+                        }
+                    }
+                    larp_phone_protocol::SettingFieldType::Number => {
+                        let cur_n = cur_val.as_f64().unwrap_or(0.0);
+                        let min_v = field.min.unwrap_or(0.0);
+                        let max_v = field.max.unwrap_or(100.0);
+                        let span = (max_v - min_v).abs();
+                        let step = if span >= 50.0 { 5.0 } else { 1.0 };
+                        let next_n = if key == LogicalKey::Left {
+                            (cur_n - step).max(min_v)
+                        } else {
+                            (cur_n + step).min(max_v)
+                        };
+                        if (next_n.fract()).abs() < 1e-6 {
+                            serde_json::json!(next_n as i64)
+                        } else {
+                            serde_json::json!(next_n)
+                        }
+                    }
+                    _ => cur_val,
+                };
+
+                let mut prof = app_snapshot.profile.clone();
+                prof.settings.insert(field.key.clone(), next_val);
+                let cfg = shared.snapshot_config();
+                let pdir = cfg.resolve_profiles_dir(&shared.config_path);
+                let aset = cfg.effective_active_profile();
+                if save_app_profile(&pdir, &aset, &app_id, &prof).is_ok() {
+                    *resolved_cache = refresh_resolved_and_sync(
+                        shared,
+                        live_apps,
+                        unread_badges,
+                        spawned,
+                        last_pushed_settings,
+                        ctrl_pipe,
+                        frame_pipe,
+                        false,
+                    );
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // Top-level 3-tab navigation
+    match key {
+        LogicalKey::Back => {
+            ui.app_detail_id = None;
+            *view = HomeView::Desktop;
+            return true; // refresh HUD so live preview hides immediately
+        }
+        LogicalKey::Lb => {
+            ui.tab = ui.tab.prev();
+            ui.focus = 0;
+            return true;
+        }
+        LogicalKey::Rb => {
+            ui.tab = ui.tab.next();
+            ui.focus = 0;
+            return true;
+        }
+        _ => {}
+    }
+
+    match ui.tab {
+        SettingsTab::Overlay => match key {
+            LogicalKey::Up => {
+                ui.focus = (ui.focus + OVERLAY_SETTINGS_COUNT - 1) % OVERLAY_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Down => {
+                ui.focus = (ui.focus + 1) % OVERLAY_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Left | LogicalKey::Right | LogicalKey::Confirm => {
+                let dir: i32 = if key == LogicalKey::Left { -1 } else { 1 };
+                let msg: Option<String> = {
+                    let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = match ui.focus {
+                        0 => {
+                            cfg.overlay.enabled = !cfg.overlay.enabled;
+                            Some(if cfg.overlay.enabled { "已开启游戏内 Overlay" } else { "已关闭游戏内 Overlay" }.to_string())
+                        }
+                        1 => {
+                            cfg.overlay.show_notifications = !cfg.overlay.show_notifications;
+                            Some(if cfg.overlay.show_notifications { "已开启 App 通知弹窗" } else { "已开启勿扰（暂停弹窗）" }.to_string())
+                        }
+                        2 => {
+                            const ANCHORS: [HudAnchor; 6] = [
+                                HudAnchor::TopCenter,
+                                HudAnchor::TopLeft,
+                                HudAnchor::TopRight,
+                                HudAnchor::BottomCenter,
+                                HudAnchor::BottomLeft,
+                                HudAnchor::BottomRight,
+                            ];
+                            let cur = HudAnchor::from_str_lossy(&cfg.overlay.anchor);
+                            let idx = ANCHORS.iter().position(|&a| a == cur).unwrap_or(0);
+                            let next = if dir < 0 {
+                                ANCHORS[(idx + ANCHORS.len() - 1) % ANCHORS.len()]
+                            } else {
+                                ANCHORS[(idx + 1) % ANCHORS.len()]
+                            };
+                            cfg.overlay.anchor = next.as_str().to_string();
+                            let (ox, oy) = anchor_default_offset(next);
+                            cfg.overlay.offset_x = ox;
+                            cfg.overlay.offset_y = oy;
+                            None
+                        }
+                        3 => {
+                            let next = (cfg.overlay.scale_pct as i32 + dir * 10).clamp(50, 250) as u16;
+                            cfg.overlay.scale_pct = next;
+                            None
+                        }
+                        4 => {
+                            cfg.overlay.offset_x = (cfg.overlay.offset_x + dir * 10).clamp(-1200, 1200);
+                            None
+                        }
+                        5 => {
+                            cfg.overlay.offset_y = (cfg.overlay.offset_y + dir * 10).clamp(-1200, 1200);
+                            None
+                        }
+                        6 => {
+                            if key == LogicalKey::Confirm {
+                                cfg.overlay.anchor = "top_center".to_string();
+                                cfg.overlay.offset_x = 0;
+                                cfg.overlay.offset_y = 16;
+                                cfg.overlay.scale_pct = 100;
+                                Some("胶囊位置与大小已重置默认".to_string())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    cfg.overlay.sanitize();
+                    let _ = cfg.save(&shared.config_path);
+                    m
+                };
+                if let Some(text) = msg {
+                    *toast = Some((text, Instant::now() + Duration::from_millis(1400)));
+                }
+                true
+            }
+            _ => false,
+        },
+        SettingsTab::System => match key {
+            LogicalKey::Up => {
+                ui.focus = (ui.focus + SYSTEM_TAB_SETTINGS_COUNT - 1) % SYSTEM_TAB_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Down => {
+                ui.focus = (ui.focus + 1) % SYSTEM_TAB_SETTINGS_COUNT;
+                false
+            }
+            LogicalKey::Left | LogicalKey::Right | LogicalKey::Confirm => {
+                let dir: isize = if key == LogicalKey::Left { -1 } else { 1 };
+                match ui.focus {
+                    // 0: Wallpaper theme
+                    0 => {
+                        const THEMES: [&str; 3] = ["sunset", "midnight", "gold"];
+                        let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+                        let cur = cfg.effective_theme();
+                        let idx = THEMES.iter().position(|&t| t == cur).unwrap_or(0);
+                        let next = THEMES[((idx as isize + dir).rem_euclid(THEMES.len() as isize)) as usize];
+                        cfg.theme = next.to_string();
+                        let _ = cfg.save(&shared.config_path);
+                        false
+                    }
+                    // 1: Prefer LarpPhone on raise
+                    1 => {
+                        let next = !*prefer_phone_on_open;
+                        set_prefer_phone_on_open(shared, prefer_phone_on_open, next);
+                        false
+                    }
+                    // 2: Switch profile set
+                    2 => {
+                        let cfg_snap = shared.snapshot_config();
+                        let pdir = cfg_snap.resolve_profiles_dir(&shared.config_path);
+                        let cur = cfg_snap.effective_active_profile();
+                        let sets = list_profile_sets(&pdir, &cur);
+                        if sets.len() > 1 {
+                            let idx = sets.iter().position(|s| s == &cur).unwrap_or(0);
+                            let next_set = sets[((idx as isize + dir).rem_euclid(sets.len() as isize)) as usize].clone();
+                            {
+                                let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+                                cfg.active_profile = next_set.clone();
+                                let _ = cfg.save(&shared.config_path);
+                            }
+                            *resolved_cache = refresh_resolved_and_sync(
+                                shared,
+                                live_apps,
+                                unread_badges,
+                                spawned,
+                                last_pushed_settings,
+                                ctrl_pipe,
+                                frame_pipe,
+                                true,
+                            );
+                            *toast = Some((
+                                format!("已切换配置集: {}", next_set),
+                                Instant::now() + Duration::from_millis(1400),
+                            ));
+                        }
+                        false
+                    }
+                    // 3: Clear all unread badges
+                    3 => {
+                        if key == LogicalKey::Confirm {
+                            unread_badges.clear();
+                            *resolved_cache = refresh_resolved_and_sync(
+                                shared,
+                                live_apps,
+                                unread_badges,
+                                spawned,
+                                last_pushed_settings,
+                                ctrl_pipe,
+                                frame_pipe,
+                                false,
+                            );
+                            *toast = Some(("已清空全部未读通知红点".to_string(), Instant::now() + Duration::from_millis(1400)));
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        },
+        SettingsTab::Apps => {
+            // Rows: resolved_cache[0..N] + final row "Rescan apps"
+            let total = resolved_cache.len() + 1;
+            ui.focus = ui.focus.min(total - 1);
+            match key {
+                LogicalKey::Up => {
+                    ui.focus = (ui.focus + total - 1) % total;
+                    false
+                }
+                LogicalKey::Down => {
+                    ui.focus = (ui.focus + 1) % total;
+                    false
+                }
+                LogicalKey::Confirm => {
+                    if ui.focus == resolved_cache.len() {
+                        *resolved_cache = refresh_resolved_and_sync(
+                            shared,
+                            live_apps,
+                            unread_badges,
+                            spawned,
+                            last_pushed_settings,
+                            ctrl_pipe,
+                            frame_pipe,
+                            true,
+                        );
+                        *toast = Some((
+                            format!("已重新扫描应用 ({} 个)", resolved_cache.len()),
+                            Instant::now() + Duration::from_millis(1400),
+                        ));
+                    } else if let Some(app) = resolved_cache.get(ui.focus) {
+                        if quick_editable_fields(app).is_empty() {
+                            *toast = Some((
+                                format!("{} 暂无手机内可调参数", app.name),
+                                Instant::now() + Duration::from_millis(1400),
+                            ));
+                        } else {
+                            ui.app_detail_id = Some(app.id.clone());
+                            ui.app_detail_focus = 0;
+                        }
+                    }
+                    false
+                }
+                LogicalKey::Fn1 => {
+                    // X: Force-stop background App process
+                    if let Some(app) = resolved_cache.get(ui.focus).cloned() {
+                        let had_live = if let Some(live) = live_apps.remove(&app.id) {
+                            let _ = live.tx.send(PhoneToAppMessage::Lifecycle {
+                                state: LifecycleState::Terminate,
+                            });
+                            true
+                        } else {
+                            false
+                        };
+                        let killed_proc = spawned.kill_app(&app.id);
+                        shared.music.release_audio_focus(&app.id);
+                        last_pushed_settings.remove(&app.id);
+                        if had_live || killed_proc {
+                            *resolved_cache = refresh_resolved_and_sync(
+                                shared,
+                                live_apps,
+                                unread_badges,
+                                spawned,
+                                last_pushed_settings,
+                                ctrl_pipe,
+                                frame_pipe,
+                                false,
+                            );
+                            *toast = Some((
+                                format!("已结束 {} 后台进程", app.name),
+                                Instant::now() + Duration::from_millis(1500),
+                            ));
+                        } else {
+                            *toast = Some((
+                                format!("{} 当前未在运行", app.name),
+                                Instant::now() + Duration::from_millis(1200),
+                            ));
+                        }
+                    }
+                    false
+                }
+                _ => false,
+            }
+        }
     }
 }
 
@@ -1518,11 +2531,12 @@ fn build_home_tiles(resolved: &[ResolvedApp]) -> Vec<OsTileDto> {
         id: "music".into(),
         name: "音乐".into(),
         subtitle: "本地后台播放".into(),
-        accent: "#1ed760".into(),
+        accent: "#ff2e93".into(),
         runtime: AppRuntime::Webapp,
         has_icon: false,
         connected: true,
         is_music: true,
+        is_settings: false,
         badge_count: 0,
     }];
     for a in resolved {
@@ -1538,9 +2552,22 @@ fn build_home_tiles(resolved: &[ResolvedApp]) -> Vec<OsTileDto> {
             has_icon: !a.icon_path.trim().is_empty() && Path::new(&a.icon_path).is_file(),
             connected: a.connected,
             is_music: false,
+            is_settings: false,
             badge_count: a.badge_count,
         });
     }
+    tiles.push(OsTileDto {
+        id: "settings".into(),
+        name: "设置".into(),
+        subtitle: "LarpPhone 设置".into(),
+        accent: "#64748b".into(),
+        runtime: AppRuntime::Webapp,
+        has_icon: false,
+        connected: false,
+        is_music: false,
+        is_settings: true,
+        badge_count: 0,
+    });
     tiles
 }
 

@@ -1,8 +1,8 @@
 diff --git a/crates/larp-core/src/lib.rs b/crates/larp-core/src/lib.rs
-index f5da9008c..baa22ba59 100644
+index 0f20efe23..437315704 100644
 --- a/crates/larp-core/src/lib.rs
 +++ b/crates/larp-core/src/lib.rs
-@@ -30,3 +30,65 @@ pub use policy::{PolicyError, ensure_outside_repo};
+@@ -33,3 +33,65 @@ pub use policy::{PolicyError, ensure_outside_repo};
  
  /// Native ultrawide output selected and verified by the runner before GPU startup.
  pub static NATIVE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
@@ -69,10 +69,10 @@ index f5da9008c..baa22ba59 100644
 +    preempt != 0 && now < preempt
 +}
 diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
-index 52b2634df..d552996b7 100644
+index 5fb8c69bd..ee2c1b7b0 100644
 --- a/crates/larp-gpu/src/barriers.rs
 +++ b/crates/larp-gpu/src/barriers.rs
-@@ -120,12 +120,12 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+@@ -125,12 +125,12 @@ const PURE_READ_ACCESSES: u32 =
  // to the display.
  pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
  pub(crate) const LAYOUT_COMMON: u32 = 0;
@@ -87,7 +87,7 @@ index 52b2634df..d552996b7 100644
  pub(crate) const LAYOUT_COPY_SOURCE: u32 = 7;
  pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
  const LAYOUT_RESOLVE_SOURCE: u32 = 9;
-@@ -214,9 +214,9 @@ pub(crate) struct Texture {
+@@ -237,9 +237,9 @@ pub(crate) struct Texture {
      pub(crate) sync: [u32; 2],
      pub(crate) access: [u32; 2],
      pub(crate) layout: [u32; 2],
@@ -98,8 +98,8 @@ index 52b2634df..d552996b7 100644
 +    pub(crate) flags: u32,
  }
  
- /// Every subresource of a texture, as a barrier's range.
-@@ -1557,6 +1557,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
+ /// Both layouts allow shader reads, but only the direct one allows depth reads.
+@@ -1981,6 +1981,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
              } else {
                  zero_textures(list, read);
              }
@@ -108,22 +108,286 @@ index 52b2634df..d552996b7 100644
              recorded(list, stats::SITE_TITLE);
          }
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 53193cfb4..3aa123098 100644
+index 78aff3f1d..d6c4fc50b 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -47,6 +47,7 @@ mod allocators;
+@@ -48,6 +48,7 @@ mod allocators;
  mod askwhy;
  mod texheap;
  mod barriers;
 +mod phone_stream;
  mod byteviews;
- mod pix;
- mod made;
+ /// A hardware/capability report for `larp gpu-report`: adapter, D3D12 tiers,
+ /// Agility SDK runtime and upscaler library files.
+diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
+index 455817960..f45a73980 100644
+--- a/crates/larp-gpu/src/overlay.rs
++++ b/crates/larp-gpu/src/overlay.rs
+@@ -150,9 +150,40 @@ enum Place {
+     Middle = 0,
+     Corner = 1,
+     Top = 2,
++    PhoneHud = 3,
+ }
+ 
+-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
++const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::PhoneHud];
++
++/// Layout & accent settings for the single-line LarpPhone HUD capsule (`Place::PhoneHud`).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct PhoneHudLayout {
++    pub anchor: u8,
++    pub scale_pct: u16,
++    pub offset_x: i32,
++    pub offset_y: i32,
++    pub accent_rgb: [u8; 3],
++}
++
++impl Default for PhoneHudLayout {
++    fn default() -> Self {
++        Self {
++            anchor: 0,
++            scale_pct: 100,
++            offset_x: 0,
++            offset_y: 16,
++            accent_rgb: [255, 46, 147],
++        }
++    }
++}
++
++static PHONE_HUD_LAYOUT: Mutex<PhoneHudLayout> = Mutex::new(PhoneHudLayout {
++    anchor: 0,
++    scale_pct: 100,
++    offset_x: 0,
++    offset_y: 16,
++    accent_rgb: [255, 46, 147],
++});
+ 
+ /// A place's panel: its active visibility epoch (`0` when hidden) and the
+ /// panel with its number (one more at each show, over all places).
+@@ -187,7 +218,7 @@ enum Content {
+     Small(painted::Small),
+ }
+ 
+-static SLOTS: [Slot; 3] = [const { Slot::empty() }; 3];
++static SLOTS: [Slot; 4] = [const { Slot::empty() }; 4];
+ /// Whether any panel shows: the one thing the present reads while none does.
+ static SHOWN: AtomicBool = AtomicBool::new(false);
+ /// Held while a place's flag and [`SHOWN`] change together, so that one
+@@ -266,8 +297,20 @@ pub(crate) fn hide_top() {
+     take_away(Place::Top);
+ }
+ 
++/// Shows the single-line LarpPhone HUD capsule (lyrics / notification) with live anchor + offset + scale.
++pub(crate) fn show_phone_hud(panel: Panel, layout: PhoneHudLayout) {
++    *PHONE_HUD_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = layout;
++    put(Place::PhoneHud, panel);
++}
++
++/// Hides the LarpPhone HUD capsule.
++pub(crate) fn hide_phone_hud() {
++    take_away(Place::PhoneHud);
++}
++
+ /// Whether a panel is to be drawn.
+ pub(crate) fn shown() -> bool {
++    crate::phone_stream::poll_hud_overlay();
+     SHOWN.load(Ordering::Acquire)
+ }
+ 
+@@ -565,6 +608,107 @@ fn raster(panel: &Panel, look: Look, system_font: bool) -> Picture {
+     }
+ }
+ 
++/// Renders a single-line LarpPhone-styled translucent dark pill capsule with anti-aliased
++/// rounded ends and an accent rim, reusing the native GDI system-font rasterizer.
++fn raster_phone_capsule(panel: &Panel, scale: f32, accent: [u8; 3]) -> Picture {
++    let look = Look { scale, margin: 18, row: 26, border: false };
++    let mut pic = raster(panel, look, true);
++    let (w, h) = (pic.width, pic.height);
++    if w == 0 || h == 0 {
++        return pic;
++    }
++    let radius = (h as f32) * 0.5;
++    let cx_left = radius.min(w as f32 * 0.5);
++    let cx_right = (w as f32 - radius).max(cx_left);
++    let cy = h as f32 * 0.5;
++    let rim_w = (1.6 * scale).clamp(1.2, 3.0);
++    let base_bg = [10u8, 8u8, 18u8];
++    let mut rgba = vec![[0u8; 4]; (w * h) as usize];
++
++    for y in 0..h {
++        let dy = (y as f32 + 0.5) - cy;
++        let row_off = (y * w) as usize;
++        for x in 0..w {
++            let px = x as f32 + 0.5;
++            let dx = if px < cx_left {
++                px - cx_left
++            } else if px > cx_right {
++                px - cx_right
++            } else {
++                0.0
++            };
++            let dist = (dx * dx + dy * dy).sqrt() - (radius - 0.5);
++            if dist >= 0.75 {
++                continue;
++            }
++            let edge_cov = (0.75 - dist).clamp(0.0, 1.0);
++            let idx = row_off + x as usize;
++            let src = pic.pixels[idx];
++            // Check how much glyph ink was drawn over `BACKGROUND`
++            let ink_strength = ((src[0].abs_diff(BACKGROUND[0]) as u16)
++                .max(src[1].abs_diff(BACKGROUND[1]) as u16)
++                .max(src[2].abs_diff(BACKGROUND[2]) as u16)) as f32
++                / 255.0;
++
++            let is_rim = dist > -rim_w;
++            let (bg_r, bg_g, bg_b, bg_a) = if is_rim {
++                // Blend accent rim over dark capsule glass
++                let t = 0.72f32;
++                (
++                    (base_bg[0] as f32 * (1.0 - t) + accent[0] as f32 * t),
++                    (base_bg[1] as f32 * (1.0 - t) + accent[1] as f32 * t),
++                    (base_bg[2] as f32 * (1.0 - t) + accent[2] as f32 * t),
++                    242.0f32,
++                )
++            } else {
++                (base_bg[0] as f32, base_bg[1] as f32, base_bg[2] as f32, 222.0f32)
++            };
++
++            let (r, g, b, a) = if ink_strength > 0.02 {
++                let t = (ink_strength * 2.2).clamp(0.0, 1.0);
++                (
++                    (bg_r * (1.0 - t) + src[0] as f32 * t).round().clamp(0.0, 255.0) as u8,
++                    (bg_g * (1.0 - t) + src[1] as f32 * t).round().clamp(0.0, 255.0) as u8,
++                    (bg_b * (1.0 - t) + src[2] as f32 * t).round().clamp(0.0, 255.0) as u8,
++                    ((bg_a + (255.0 - bg_a) * t) * edge_cov).round().clamp(0.0, 255.0) as u8,
++                )
++            } else {
++                (
++                    bg_r.round().clamp(0.0, 255.0) as u8,
++                    bg_g.round().clamp(0.0, 255.0) as u8,
++                    bg_b.round().clamp(0.0, 255.0) as u8,
++                    (bg_a * edge_cov).round().clamp(0.0, 255.0) as u8,
++                )
++            };
++            rgba[idx] = [r, g, b, a];
++            pic.pixels[idx] = [r, g, b];
++        }
++    }
++    pic.rgba = Some(rgba);
++    pic
++}
++
++fn phone_hud_place((pw, ph): (u32, u32), (width, height): (u32, u32), layout: PhoneHudLayout) -> (u32, u32) {
++    let max_x = width.saturating_sub(pw) as i64;
++    let max_y = height.saturating_sub(ph) as i64;
++    let base_x: i64 = match layout.anchor {
++        1 | 4 => 0,
++        2 | 5 => max_x,
++        _ => max_x / 2,
++    };
++    let mut base_y: i64 = match layout.anchor {
++        3 | 4 | 5 => max_y,
++        _ => 0,
++    };
++    // Avoid overlapping native top pipeline progress bar when anchored top-center
++    if layout.anchor == 0 && SLOTS[Place::Top as usize].epoch.load(Ordering::Acquire) != 0 {
++        base_y += ((56 * height) / 1080).max(44) as i64;
++    }
++    let x = (base_x + i64::from(layout.offset_x)).clamp(0, max_x) as u32;
++    let y = (base_y + i64::from(layout.offset_y)).clamp(0, max_y) as u32;
++    (x, y)
++}
++
+ /// How a back buffer's texel is laid out.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) enum Texel {
+@@ -2248,6 +2392,13 @@ mod copy {
+                 (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
+                 Some((raster(panel, look, system_font), look.px(CORNER_INSET)))
+             }
++            Place::PhoneHud => {
++                let layout = *super::PHONE_HUD_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
++                let scale = (corner * (f32::from(layout.scale_pct.clamp(50, 250)) / 100.0)).clamp(0.45, 4.0);
++                let pic = super::raster_phone_capsule(panel, scale, layout.accent_rgb);
++                (pic.width <= width && pic.height <= height).then_some(())?;
++                Some((pic, 0))
++            }
+         }
+     }
+ 
+@@ -2451,6 +2602,10 @@ mod copy {
+             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+             Place::Top => ((width - f.Width) / 2, inset),
++            Place::PhoneHud => {
++                let layout = *super::PHONE_HUD_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
++                super::phone_hud_place((f.Width, f.Height), (width, height), layout)
++            }
+         };
+         let from = D3D12_TEXTURE_COPY_LOCATION {
+             // SAFETY: a borrowed pointer the location never releases.
+@@ -2486,6 +2641,10 @@ mod copy {
+         }
+         let at = match place {
+             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
++            Place::PhoneHud => {
++                let layout = *super::PHONE_HUD_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
++                super::phone_hud_place((f.Width, f.Height), (width, height), layout)
++            }
+             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+         };
+         super::blend::draw(host, list, back, format, (width, height), &snap.slot.resource, f.RowPitch, at, (f.Width, f.Height))
+@@ -2963,4 +3122,43 @@ mod tests {
+             assert_ne!(ru_ascii.pixels, bmp_ascii.pixels);
+         }
+     }
++
++    #[test]
++    fn phone_hud_capsule_and_anchor_offset_clamping() {
++        let panel = Panel {
++            columns: 22,
++            rows: vec![Row {
++                band: Band::Plain,
++                spans: vec![
++                    Span { column: 0, text: "[LarpPhone]".into(), tone: Tone::Rgb([255, 46, 147]) },
++                    Span { column: 12, text: "测试通知".into(), tone: Tone::Heading },
++                ],
++            }],
++        };
++        let pic = super::raster_phone_capsule(&panel, 1.0, [255, 46, 147]);
++        assert!(pic.width > 20 && pic.height >= 20);
++        let rgba = pic.rgba.as_ref().expect("capsule produces RGBA pixels");
++        assert_eq!(rgba.len(), (pic.width * pic.height) as usize);
++        assert_eq!(rgba[0][3], 0);
++        let mid = ((pic.height / 2) * pic.width + (pic.width / 2)) as usize;
++        assert!(rgba[mid][3] >= 200);
++
++        let top_center = super::PhoneHudLayout {
++            anchor: 0,
++            scale_pct: 100,
++            offset_x: 0,
++            offset_y: 16,
++            accent_rgb: [255, 46, 147],
++        };
++        assert_eq!(super::phone_hud_place((200, 40), (1920, 1080), top_center), (860, 16));
++
++        let bottom_right_oob = super::PhoneHudLayout {
++            anchor: 5,
++            scale_pct: 100,
++            offset_x: 500,
++            offset_y: 500,
++            accent_rgb: [255, 46, 147],
++        };
++        assert_eq!(super::phone_hud_place((200, 40), (1920, 1080), bottom_right_oob), (1720, 1040));
++    }
+ }
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index d7184ccf4..27f90179f 100644
+index 90bc69284..b1f139185 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
-@@ -281,6 +281,61 @@ const DEVICES: usize = PADS + 2;
+@@ -341,6 +341,61 @@ const DEVICES: usize = PADS + 2;
  const HISTORY: usize = 32;
  const POLL: Duration = Duration::from_millis(8);
  
@@ -185,7 +449,7 @@ index d7184ccf4..27f90179f 100644
  /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
  /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
  const FALLBACK_BUTTONS: [(u8, u32); 14] = [
-@@ -1237,8 +1292,12 @@ impl State {
+@@ -1501,8 +1556,12 @@ impl State {
          if blocked {
              pads = pads.map(|p| p.map(|_| PadState::default()));
              keys.clear();
@@ -200,7 +464,7 @@ index d7184ccf4..27f90179f 100644
          }
          if !keys.is_empty() {
              note_input(LastInput::KeyboardMouse);
-@@ -1958,7 +2017,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
+@@ -2260,7 +2319,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
  }
  extern "system" fn key_count(this: *const Reading) -> u32 {
      match &reading(this).value {
@@ -215,7 +479,7 @@ index d7184ccf4..27f90179f 100644
          Value::Pad(_) => 0,
      }
  }
-@@ -1969,6 +2034,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -2271,6 +2336,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
      if out.is_null() {
          return 0;
      }
@@ -234,7 +498,7 @@ index d7184ccf4..27f90179f 100644
      let n = keys.len().min(count as usize);
      // SAFETY: the title passes room for `count` keys.
      unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), out, n) };
-@@ -1977,8 +2054,12 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -2279,8 +2356,12 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
  extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bool {
      match &reading(this).value {
          Value::Pad(state) if !out.is_null() => {
@@ -248,7 +512,7 @@ index d7184ccf4..27f90179f 100644
              true
          }
          _ => false,
-@@ -2361,3 +2442,122 @@ mod menu_share {
+@@ -2965,3 +3046,122 @@ mod menu_share {
          MENU_BUTTONS
      }
  }

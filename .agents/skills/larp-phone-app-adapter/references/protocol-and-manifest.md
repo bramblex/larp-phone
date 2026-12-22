@@ -88,6 +88,8 @@ Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; out
 
 ```ts
 window.larpPhoneApp.version        // 1
+window.larpPhoneApp.hostVersion    // e.g. "1.0.0-alpha.1" (populated on Welcome)
+window.larpPhoneApp.features       // readonly string[], e.g. ["hud_overlay_v1", "notify_silent_tag"]
 window.larpPhoneApp.appId          // string
 window.larpPhoneApp.origin         // "http://<app_id>.larpphone.local" or remote origin
 window.larpPhoneApp.width / height // 512 / 1024
@@ -103,7 +105,7 @@ const unsub3 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
 window.larpPhoneApp.exit(reason?: string);
 window.larpPhoneApp.toast(text: string, durationMs?: number);
 window.larpPhoneApp.audioFocus('acquire' | 'release');
-window.larpPhoneApp.notify({ title, body?, badgeCount?, priority?, durationMs? });
+window.larpPhoneApp.notify({ title, body?, badgeCount?, priority?, durationMs?, silent?, tag? });
 window.larpPhoneApp.navigate(urlOrPath: string);
 
 window.larpPhoneApp.media.applyVolume(percent?: number);
@@ -134,18 +136,19 @@ All apps (WebApps via `webapp-host` and explicit Native apps) use two physically
 | `0` | 4 | `[u8; 4]` | Magic `"LPF1"` |
 | `4` | 2 | `u16` | `width` (default `512`) |
 | `6` | 2 | `u16` | `height` (default `1024`) |
-| `8` | 1 | `u8` | `format`: `0 = BGRA8`, `1 = RGBA8` |
-| `9` | 1 | `u8` | `flags`: `0` (bit 0 = `FLIP_Y`) |
+| `8` | 1 | `u8` | `format`: `0 = RGBA8`, `1 = BGRA8` (matches `LPS1`) |
+| `9` | 1 | `u8` | `flags`: `0` (bit 0 = `FLIP_Y`; unknown bits ignored) |
 | `10` | 2 | `u16` | `reserved` (`0`) |
 | `12` | 4 | `u32` | `len` (MUST strictly equal `width * height * 4`) |
 | `16` | `len` | `[u8; len]` | Packed 32-bpp pixel payload |
 
 ### Multi-App Performance Gating
-1. **Source stop**: Stop writing frames immediately on WS `lifecycle: blur | suspend` (0% CPU, 0 bytes transferred).
+1. **Source stop**: Stop writing frames immediately on `LarpPhoneCtrl` `lifecycle: blur | suspend` (0% CPU, 0 bytes transferred).
 2. **Foreground direct write**: Only `app_id == active_app_id` writes directly into `Local\LarpPhoneStreamFB` next free slot (~0.3–0.5 ms per `512×1024` frame).
 3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, LarpPhone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
 
 ### Control Plane (`LARP_PHONE_CTRL_PIPE`, NDJSON)
+- **Forward compatibility**: Both host and apps **MUST ignore unknown `type` values and unknown JSON fields**. Future additive host capabilities are advertised in `welcome.features` (alongside `welcome.host_version` and `welcome.settings`) without bumping `protocol_version: 1`.
 - **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`.
 - **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
 
