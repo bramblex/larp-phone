@@ -940,7 +940,18 @@ impl PhoneStreamState {
             return;
         };
         self.rt_hit_seq = self.rt_hit_seq.wrapping_add(1).max(1);
-        let buf = encode_status_block(self.rt_hit_seq, now_ms, width, height, format);
+        let (wheel_up_seq, wheel_down_seq) = larp_core::phone_wheel_seqs();
+        let last_input_kind = larp_core::phone_last_input_kind();
+        let buf = encode_status_block_with_input(
+            self.rt_hit_seq,
+            now_ms,
+            width,
+            height,
+            format,
+            wheel_up_seq,
+            wheel_down_seq,
+            last_input_kind,
+        );
         // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, STATUS_SHM_SIZE);
@@ -1091,7 +1102,16 @@ fn create_status_mapping(name: &str) -> Option<StatusMapping> {
     Some(StatusMapping { handle, ptr: view.Value.cast() })
 }
 
-fn encode_status_block(rt_hit_seq: u64, uptime_ms: u64, width: u32, height: u32, format: u32) -> [u8; STATUS_SHM_SIZE] {
+fn encode_status_block_with_input(
+    rt_hit_seq: u64,
+    uptime_ms: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+    wheel_up_seq: u32,
+    wheel_down_seq: u32,
+    last_input_kind: u32,
+) -> [u8; STATUS_SHM_SIZE] {
     let mut buf = [0u8; STATUS_SHM_SIZE];
     buf[0..4].copy_from_slice(&STATUS_MAGIC);
     buf[4..8].copy_from_slice(&STATUS_VERSION.to_le_bytes());
@@ -1100,7 +1120,15 @@ fn encode_status_block(rt_hit_seq: u64, uptime_ms: u64, width: u32, height: u32,
     buf[24..28].copy_from_slice(&width.to_le_bytes());
     buf[28..32].copy_from_slice(&height.to_le_bytes());
     buf[32..36].copy_from_slice(&format.to_le_bytes());
+    buf[36..40].copy_from_slice(&wheel_up_seq.to_le_bytes());
+    buf[40..44].copy_from_slice(&wheel_down_seq.to_le_bytes());
+    buf[44..48].copy_from_slice(&last_input_kind.to_le_bytes());
     buf
+}
+
+#[cfg(test)]
+fn encode_status_block(rt_hit_seq: u64, uptime_ms: u64, width: u32, height: u32, format: u32) -> [u8; STATUS_SHM_SIZE] {
+    encode_status_block_with_input(rt_hit_seq, uptime_ms, width, height, format, 0, 0, 0)
 }
 
 fn open_shm_mapping(name: &str) -> Option<ShmMapping> {

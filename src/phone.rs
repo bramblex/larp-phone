@@ -717,6 +717,7 @@ pub fn run_phone_loop(
                             .collect(),
                         app_id: app_id.clone(),
                         active: is_active,
+                        input_mode: Some(poller.input_mode()),
                         profile_set: Some(active_set),
                         settings: Some(effective_settings),
                     });
@@ -995,8 +996,17 @@ pub fn run_phone_loop(
         }
 
         // 3. Poll in-game phone RT status (`Local\LarpPhoneStatus`)
+        let mut lpst_wheel_up: Option<u32> = None;
+        let mut lpst_wheel_down: Option<u32> = None;
+        let mut lpst_input_kind: u32 = 0;
+        let status_sample = status_reader.read();
+        if let Some(st) = status_sample {
+            lpst_wheel_up = Some(st.wheel_up_seq);
+            lpst_wheel_down = Some(st.wheel_down_seq);
+            lpst_input_kind = st.last_input_kind;
+        }
         if !opts.always_open {
-            match status_reader.read() {
+            match status_sample {
                 Some(st) if st.rt_hit_seq > 0 => {
                     if last_rt_seq != Some(st.rt_hit_seq) {
                         last_rt_seq = Some(st.rt_hit_seq);
@@ -1047,15 +1057,20 @@ pub fn run_phone_loop(
             }
         }
 
-        // 4. Poll hardware input (pure XInput + 11 keyboard keys)
+        // 4. Poll hardware input (XInput + PC KBM/Mouse + LPST wheel)
         let input_mode = match state {
             PhoneState::Closed => InputMode::Closed,
             PhoneState::Native => InputMode::Native,
             PhoneState::PhoneHome => InputMode::HubHome,
             PhoneState::AppActive => InputMode::AppActive,
         };
-        for action in poller.poll(input_mode, now) {
+        for action in poller.poll(input_mode, now, lpst_wheel_up, lpst_wheel_down, lpst_input_kind) {
             match action {
+                InputAction::InputModeChanged(next_dev_mode) => {
+                    for app in live_apps.values() {
+                        let _ = app.tx.send(PhoneToAppMessage::InputMode { mode: next_dev_mode });
+                    }
+                }
                 InputAction::EnterHub => {
                     set_prefer_phone_on_open(&shared, &mut prefer_phone_on_open, true);
                     if state == PhoneState::Native {
@@ -1092,7 +1107,7 @@ pub fn run_phone_loop(
                     );
                     show_toast(&mut toast, "已强制返回 LarpPhone 桌面".into(), 1500);
                 }
-                InputAction::Key { key, phase } => match state {
+                InputAction::Key { key, phase, from_wheel } => match state {
                     PhoneState::AppActive => {
                         if let Some(ref app_id) = active_app_id {
                             if let Some(a) = live_apps.get(app_id) {
@@ -1114,6 +1129,15 @@ pub fn run_phone_loop(
                         let tiles = build_home_tiles(&resolved_cache);
                         match view {
                             HomeView::Desktop => {
+                                if from_wheel && !tiles.is_empty() {
+                                    if key == LogicalKey::Up {
+                                        home_focus = if home_focus == 0 { tiles.len() - 1 } else { home_focus - 1 };
+                                        continue;
+                                    } else if key == LogicalKey::Down {
+                                        home_focus = (home_focus + 1) % tiles.len();
+                                        continue;
+                                    }
+                                }
                                 let launched_id = handle_desktop_key(
                                     key,
                                     &opts.ctrl_pipe,
@@ -1256,6 +1280,7 @@ pub fn run_phone_loop(
                         "toast": toast_text,
                         "hold_progress": serde_json::Value::Null,
                         "hold_exit_uses_r3": hold_uses_r3,
+                        "input_mode": poller.input_mode().as_str(),
                     })
                     .to_string();
                     if ui_payload != last_ui_json {
@@ -1286,6 +1311,7 @@ pub fn run_phone_loop(
                                 "toast": toast_text,
                                 "hold_progress": hold_prog,
                                 "hold_exit_uses_r3": hold_uses_r3,
+                                "input_mode": poller.input_mode().as_str(),
                             })
                             .to_string();
                             if ov_payload != last_ui_json {
@@ -1336,6 +1362,7 @@ pub fn run_phone_loop(
                             "toast": toast_text,
                             "hold_progress": hold_prog,
                             "hold_exit_uses_r3": hold_uses_r3,
+                            "input_mode": poller.input_mode().as_str(),
                         })
                         .to_string();
                         if ld_payload != last_ui_json {

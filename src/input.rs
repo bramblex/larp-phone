@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_LBUTTON, VK_LEFT, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_UP, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT,
@@ -12,7 +13,7 @@ use windows_sys::Win32::UI::Input::XboxController::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use larp_phone_protocol::LogicalKey;
+use larp_phone_protocol::{InputDeviceMode, LogicalKey};
 
 const BIT_UP: u32 = 1 << 0;
 const BIT_DOWN: u32 = 1 << 1;
@@ -53,7 +54,12 @@ pub enum InputAction {
     EnterHub,
     ExitToNative,
     ForceExitApp,
-    Key { key: LogicalKey, phase: KeyPhase },
+    InputModeChanged(InputDeviceMode),
+    Key {
+        key: LogicalKey,
+        phase: KeyPhase,
+        from_wheel: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +76,9 @@ pub struct InputPoller {
     hold_down_since: Option<Instant>,
     hold_triggered: bool,
     disable_hold_exit: bool,
+    input_mode: InputDeviceMode,
+    prev_wheel_up: Option<u32>,
+    prev_wheel_down: Option<u32>,
     always_allow_keyboard: bool,
     game_pid: Option<u32>,
 }
@@ -82,9 +91,16 @@ impl InputPoller {
             hold_down_since: None,
             hold_triggered: false,
             disable_hold_exit: false,
+            input_mode: InputDeviceMode::Gamepad,
+            prev_wheel_up: None,
+            prev_wheel_down: None,
             always_allow_keyboard,
             game_pid,
         }
+    }
+
+    pub fn input_mode(&self) -> InputDeviceMode {
+        self.input_mode
     }
 
     #[allow(dead_code)]
@@ -92,18 +108,15 @@ impl InputPoller {
         self.game_pid = pid;
     }
 
-    /// When `true` (action games / emulators like GBA), `B / Backspace`, `LB / Q`, and `RB / E`
-    /// are all forwarded immediately with press & release phases, while `R3 / H` handles both
-    /// short-press ExitToNative and hold (>= 550ms) ForceExitApp.
+    /// Legacy capability hook kept for protocol v1 compatibility.
+    /// `B / Backspace` is NEVER hijacked in `AppActive`: it is always forwarded immediately
+    /// to apps, while `R3 / H` always handles short-press (`ExitToNative`) and hold >= 550ms (`ForceExitApp`).
     pub fn set_disable_hold_exit(&mut self, disable: bool) {
-        if self.disable_hold_exit != disable {
-            self.disable_hold_exit = disable;
-            self.reset_hold();
-        }
+        self.disable_hold_exit = disable;
     }
 
     pub fn hold_exit_uses_r3(&self) -> bool {
-        self.disable_hold_exit
+        true
     }
 
     /// Returns progress in `0.0..=1.0` if user is holding the force-exit key inside an active plugin.
@@ -127,14 +140,91 @@ impl InputPoller {
         self.repeat_due.clear();
     }
 
-    pub fn poll(&mut self, mode: InputMode, now: Instant) -> Vec<InputAction> {
+    pub fn poll(
+        &mut self,
+        mode: InputMode,
+        now: Instant,
+        lpst_wheel_up: Option<u32>,
+        lpst_wheel_down: Option<u32>,
+        lpst_input_kind: u32,
+    ) -> Vec<InputAction> {
+        let up_ticks = match (lpst_wheel_up, self.prev_wheel_up) {
+            (Some(cur), Some(prev)) => {
+                self.prev_wheel_up = Some(cur);
+                cur.wrapping_sub(prev).min(4)
+            }
+            (Some(cur), None) => {
+                self.prev_wheel_up = Some(cur);
+                0
+            }
+            (None, _) => {
+                self.prev_wheel_up = None;
+                0
+            }
+        };
+        let down_ticks = match (lpst_wheel_down, self.prev_wheel_down) {
+            (Some(cur), Some(prev)) => {
+                self.prev_wheel_down = Some(cur);
+                cur.wrapping_sub(prev).min(4)
+            }
+            (Some(cur), None) => {
+                self.prev_wheel_down = Some(cur);
+                0
+            }
+            (None, _) => {
+                self.prev_wheel_down = None;
+                0
+            }
+        };
+
         if mode == InputMode::Closed {
             self.prev_mask = 0;
             self.reset_hold();
+            if let Some(m) = InputDeviceMode::from_lpst_kind(lpst_input_kind) {
+                if m != self.input_mode {
+                    self.input_mode = m;
+                    return vec![InputAction::InputModeChanged(m)];
+                }
+            }
             return Vec::new();
         }
-        let mask = self.sample_hardware();
-        self.process_mask(mode, mask, now)
+
+        let (pad_mask, pad_analog, kbm_mask) = self.sample_hardware(mode);
+        let mut actions = Vec::new();
+
+        let next_input_mode = if pad_mask != 0 || pad_analog {
+            InputDeviceMode::Gamepad
+        } else if kbm_mask != 0 || up_ticks > 0 || down_ticks > 0 {
+            InputDeviceMode::Kbm
+        } else if let Some(m) = InputDeviceMode::from_lpst_kind(lpst_input_kind) {
+            m
+        } else {
+            self.input_mode
+        };
+        if next_input_mode != self.input_mode {
+            self.input_mode = next_input_mode;
+            actions.push(InputAction::InputModeChanged(next_input_mode));
+        }
+
+        actions.extend(self.process_mask(mode, pad_mask | kbm_mask, now));
+
+        if matches!(mode, InputMode::HubHome | InputMode::AppActive) {
+            for _ in 0..up_ticks {
+                actions.push(InputAction::Key {
+                    key: LogicalKey::Up,
+                    phase: KeyPhase::Press,
+                    from_wheel: true,
+                });
+            }
+            for _ in 0..down_ticks {
+                actions.push(InputAction::Key {
+                    key: LogicalKey::Down,
+                    phase: KeyPhase::Press,
+                    from_wheel: true,
+                });
+            }
+        }
+        actions
     }
 
     fn process_mask(&mut self, mode: InputMode, mask: u32, now: Instant) -> Vec<InputAction> {
@@ -157,12 +247,11 @@ impl InputPoller {
             }
             InputMode::HubHome | InputMode::AppActive => {
                 // System toggle key R3 / H:
-                // - In HubHome or normal AppActive (`disable_hold_exit == false`):
-                //     Rising edge immediately exits Phone Hub back to native phone.
-                // - In game/emulator AppActive (`disable_hold_exit == true`):
-                //     Hold R3 / H >= 550ms -> ForceExitApp back to Phone Hub desktop;
+                // - In HubHome: rising edge immediately exits LarpPhone back to native phone.
+                // - In AppActive (ALL apps):
+                //     Hold R3 / H >= 550ms -> ForceExitApp back to LarpPhone home desktop;
                 //     Short press R3 / H (release < 550ms) -> ExitToNative.
-                if mode == InputMode::AppActive && self.disable_hold_exit {
+                if mode == InputMode::AppActive {
                     if r3_now && !r3_prev {
                         self.hold_down_since = Some(now);
                         self.hold_triggered = false;
@@ -193,49 +282,24 @@ impl InputPoller {
                 }
 
                 // Back (B / Backspace) handling:
-                // - In AppActive with `disable_hold_exit == true`: immediate Press + Release.
-                // - In AppActive with `disable_hold_exit == false`: hold >= 550ms -> ForceExitApp;
-                //   short press -> LogicalKey::Back on release.
-                // - In HubHome: instant Press -> LogicalKey::Back (dismiss phone while keeping sticky Hub pref).
+                // NEVER hijacked for hold-exit! Always forwarded immediately to apps (Press + Release)
+                // and in HubHome immediately emits LogicalKey::Back on Press.
                 let b_now = (mask & BIT_BACK) != 0;
                 let b_prev = (prev & BIT_BACK) != 0;
 
                 if mode == InputMode::AppActive {
-                    if self.disable_hold_exit {
-                        if b_now && !b_prev {
-                            actions.push(InputAction::Key {
-                                key: LogicalKey::Back,
-                                phase: KeyPhase::Press,
-                            });
-                        } else if !b_now && b_prev {
-                            actions.push(InputAction::Key {
-                                key: LogicalKey::Back,
-                                phase: KeyPhase::Release,
-                            });
-                        }
-                    } else if b_now && !b_prev {
-                        self.hold_down_since = Some(now);
-                        self.hold_triggered = false;
-                    } else if b_now {
-                        if let Some(since) = self.hold_down_since {
-                            if !self.hold_triggered && now.saturating_duration_since(since) >= HOLD_BACK_THRESHOLD {
-                                self.hold_triggered = true;
-                                self.hold_down_since = None;
-                                self.repeat_due.clear();
-                                actions.push(InputAction::ForceExitApp);
-                                return actions;
-                            }
-                        }
+                    if b_now && !b_prev {
+                        actions.push(InputAction::Key {
+                            key: LogicalKey::Back,
+                            phase: KeyPhase::Press,
+                            from_wheel: false,
+                        });
                     } else if !b_now && b_prev {
-                        let was_triggered = self.hold_triggered;
-                        let had_down = self.hold_down_since.take().is_some();
-                        self.hold_triggered = false;
-                        if had_down && !was_triggered {
-                            actions.push(InputAction::Key {
-                                key: LogicalKey::Back,
-                                phase: KeyPhase::Press,
-                            });
-                        }
+                        actions.push(InputAction::Key {
+                            key: LogicalKey::Back,
+                            phase: KeyPhase::Release,
+                            from_wheel: false,
+                        });
                     }
                 } else {
                     self.hold_down_since = None;
@@ -244,6 +308,7 @@ impl InputPoller {
                         actions.push(InputAction::Key {
                             key: LogicalKey::Back,
                             phase: KeyPhase::Press,
+                            from_wheel: false,
                         });
                     }
                 }
@@ -268,6 +333,7 @@ impl InputPoller {
                         actions.push(InputAction::Key {
                             key,
                             phase: KeyPhase::Press,
+                            from_wheel: false,
                         });
                         if repeatable {
                             self.repeat_due.insert(bit, now + REPEAT_INITIAL);
@@ -278,6 +344,7 @@ impl InputPoller {
                                 actions.push(InputAction::Key {
                                     key,
                                     phase: KeyPhase::Repeat,
+                                    from_wheel: false,
                                 });
                                 self.repeat_due.insert(bit, now + REPEAT_INTERVAL);
                             }
@@ -287,6 +354,7 @@ impl InputPoller {
                         actions.push(InputAction::Key {
                             key,
                             phase: KeyPhase::Release,
+                            from_wheel: false,
                         });
                     } else {
                         self.repeat_due.remove(&bit);
@@ -298,48 +366,70 @@ impl InputPoller {
         actions
     }
 
-    fn sample_hardware(&mut self) -> u32 {
-        let mut mask = 0u32;
+    fn sample_hardware(&mut self, mode: InputMode) -> (u32, bool, u32) {
+        let mut pad_mask = 0u32;
+        let mut pad_analog = false;
 
         // 1. XInput pads (slots 0..4)
         let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
         for slot in 0..4u32 {
             let res = unsafe { XInputGetState(slot, &mut state) };
             if res == 0 {
-                let b = state.Gamepad.wButtons;
-                if (b & XINPUT_GAMEPAD_DPAD_UP as u16) != 0 { mask |= BIT_UP; }
-                if (b & XINPUT_GAMEPAD_DPAD_DOWN as u16) != 0 { mask |= BIT_DOWN; }
-                if (b & XINPUT_GAMEPAD_DPAD_LEFT as u16) != 0 { mask |= BIT_LEFT; }
-                if (b & XINPUT_GAMEPAD_DPAD_RIGHT as u16) != 0 { mask |= BIT_RIGHT; }
-                if (b & XINPUT_GAMEPAD_A as u16) != 0 { mask |= BIT_CONFIRM; }
-                if (b & XINPUT_GAMEPAD_B as u16) != 0 { mask |= BIT_BACK; }
-                if (b & XINPUT_GAMEPAD_X as u16) != 0 { mask |= BIT_FN1; }
-                if (b & XINPUT_GAMEPAD_Y as u16) != 0 { mask |= BIT_FN2; }
-                if (b & XINPUT_GAMEPAD_LEFT_SHOULDER as u16) != 0 { mask |= BIT_LB; }
-                if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER as u16) != 0 { mask |= BIT_RB; }
-                if (b & XINPUT_GAMEPAD_RIGHT_THUMB as u16) != 0 { mask |= BIT_R3; }
+                let g = state.Gamepad;
+                let b = g.wButtons;
+                if (b & XINPUT_GAMEPAD_DPAD_UP as u16) != 0 { pad_mask |= BIT_UP; }
+                if (b & XINPUT_GAMEPAD_DPAD_DOWN as u16) != 0 { pad_mask |= BIT_DOWN; }
+                if (b & XINPUT_GAMEPAD_DPAD_LEFT as u16) != 0 { pad_mask |= BIT_LEFT; }
+                if (b & XINPUT_GAMEPAD_DPAD_RIGHT as u16) != 0 { pad_mask |= BIT_RIGHT; }
+                if (b & XINPUT_GAMEPAD_A as u16) != 0 { pad_mask |= BIT_CONFIRM; }
+                if (b & XINPUT_GAMEPAD_B as u16) != 0 { pad_mask |= BIT_BACK; }
+                if (b & XINPUT_GAMEPAD_X as u16) != 0 { pad_mask |= BIT_FN1; }
+                if (b & XINPUT_GAMEPAD_Y as u16) != 0 { pad_mask |= BIT_FN2; }
+                if (b & XINPUT_GAMEPAD_LEFT_SHOULDER as u16) != 0 { pad_mask |= BIT_LB; }
+                if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER as u16) != 0 { pad_mask |= BIT_RB; }
+                if (b & XINPUT_GAMEPAD_RIGHT_THUMB as u16) != 0 { pad_mask |= BIT_R3; }
+                if b != 0
+                    || g.bLeftTrigger > 48
+                    || g.bRightTrigger > 48
+                    || g.sThumbLX.saturating_abs() > 10_000
+                    || g.sThumbLY.saturating_abs() > 10_000
+                    || g.sThumbRX.saturating_abs() > 10_000
+                    || g.sThumbRY.saturating_abs() > 10_000
+                {
+                    pad_analog = true;
+                }
             }
         }
 
-        // 2. Keyboard 11 bare keys (only when GTA6/larp window is foreground or always-open mode)
+        // 2. Keyboard & Mouse (PC native-phone aligned; only when GTA6/larp is foreground or always-open)
+        let mut kbm_mask = 0u32;
         if self.should_read_keyboard() {
             let mod_held = key_down(VK_MENU as i32) || key_down(VK_CONTROL as i32);
             if !mod_held {
-                if key_down(VK_UP as i32) { mask |= BIT_UP; }
-                if key_down(VK_DOWN as i32) { mask |= BIT_DOWN; }
-                if key_down(VK_LEFT as i32) { mask |= BIT_LEFT; }
-                if key_down(VK_RIGHT as i32) { mask |= BIT_RIGHT; }
-                if key_down(VK_RETURN as i32) { mask |= BIT_CONFIRM; }
-                if key_down(VK_BACK as i32) { mask |= BIT_BACK; }
-                if key_down(b'X' as i32) { mask |= BIT_FN1; }
-                if key_down(b'Y' as i32) { mask |= BIT_FN2; }
-                if key_down(b'Q' as i32) { mask |= BIT_LB; }
-                if key_down(b'E' as i32) { mask |= BIT_RB; }
-                if key_down(b'H' as i32) { mask |= BIT_R3; }
+                if key_down(VK_UP as i32) { kbm_mask |= BIT_UP; }
+                if key_down(VK_DOWN as i32) { kbm_mask |= BIT_DOWN; }
+                if key_down(VK_LEFT as i32) { kbm_mask |= BIT_LEFT; }
+                if key_down(VK_RIGHT as i32) { kbm_mask |= BIT_RIGHT; }
+                if key_down(VK_RETURN as i32) { kbm_mask |= BIT_CONFIRM; }
+                if key_down(VK_BACK as i32) { kbm_mask |= BIT_BACK; }
+                if key_down(b'R' as i32) { kbm_mask |= BIT_FN1; }
+                if key_down(b'F' as i32) { kbm_mask |= BIT_FN2; }
+                if key_down(b'Q' as i32) { kbm_mask |= BIT_LB; }
+                if key_down(b'E' as i32) { kbm_mask |= BIT_RB; }
+                if key_down(b'C' as i32) { kbm_mask |= BIT_R3; }
+                // Mouse toggle (MMB) works in both Native (enter) and HubHome/AppActive (exit/hold force-exit)
+                if key_down(VK_MBUTTON as i32) { kbm_mask |= BIT_R3; }
+                // Mouse action buttons only sampled while LarpPhone owns input (never during Native gameplay)
+                if matches!(mode, InputMode::HubHome | InputMode::AppActive) {
+                    if key_down(VK_LBUTTON as i32) { kbm_mask |= BIT_CONFIRM; }
+                    if key_down(VK_RBUTTON as i32) { kbm_mask |= BIT_BACK; }
+                    if key_down(VK_XBUTTON1 as i32) { kbm_mask |= BIT_LB; }
+                    if key_down(VK_XBUTTON2 as i32) { kbm_mask |= BIT_RB; }
+                }
             }
         }
 
-        mask
+        (pad_mask, pad_analog, kbm_mask)
     }
 
     fn should_read_keyboard(&self) -> bool {
@@ -413,111 +503,88 @@ mod tests {
     }
 
     #[test]
-    fn hold_b_force_exits_without_sending_short_back() {
+    fn b_is_never_hijacked_and_forwards_press_release_immediately() {
         let mut poller = InputPoller::new(true, None);
         let t0 = Instant::now();
 
-        // Press B in AppActive -> should NOT emit Back immediately
-        let a1 = poller.process_mask(InputMode::AppActive, BIT_BACK, t0);
-        assert!(a1.is_empty());
-
-        // Still held at 300ms -> progress > 0, no event yet
-        let a2 = poller.process_mask(InputMode::AppActive, BIT_BACK, t0 + Duration::from_millis(300));
-        assert!(a2.is_empty());
-        assert!(poller.hold_back_progress(t0 + Duration::from_millis(300)).is_some());
-
-        // Held >= 550ms -> ForceExitApp
-        let a3 = poller.process_mask(InputMode::AppActive, BIT_BACK, t0 + Duration::from_millis(560));
-        assert_eq!(a3, vec![InputAction::ForceExitApp]);
-
-        // Releasing B after ForceExitApp -> must NOT emit Back
-        let a4 = poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(620));
-        assert!(a4.is_empty());
-    }
-
-    #[test]
-    fn short_b_emits_back_on_release_and_lb_rb_forward_to_app() {
-        let mut poller = InputPoller::new(true, None);
-        let t0 = Instant::now();
-
-        // Short press B in AppActive
-        assert!(poller.process_mask(InputMode::AppActive, BIT_BACK, t0).is_empty());
-        let rel = poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(120));
+        // Even with default caps (`disable_hold_exit == false`), pressing B in AppActive
+        // MUST emit Back Press immediately and NEVER trigger ForceExitApp when held.
         assert_eq!(
-            rel,
+            poller.process_mask(InputMode::AppActive, BIT_BACK, t0),
             vec![InputAction::Key {
                 key: LogicalKey::Back,
                 phase: KeyPhase::Press,
+                from_wheel: false,
+            }]
+        );
+        assert!(poller.process_mask(InputMode::AppActive, BIT_BACK, t0 + Duration::from_millis(700)).is_empty());
+        assert!(poller.hold_back_progress(t0 + Duration::from_millis(700)).is_none());
+        assert_eq!(
+            poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(760)),
+            vec![InputAction::Key {
+                key: LogicalKey::Back,
+                phase: KeyPhase::Release,
+                from_wheel: false,
             }]
         );
 
         // LB and RB in AppActive MUST forward Press & Release to apps
         assert_eq!(
-            poller.process_mask(InputMode::AppActive, BIT_LB | BIT_RB, t0 + Duration::from_millis(200)),
+            poller.process_mask(InputMode::AppActive, BIT_LB | BIT_RB, t0 + Duration::from_millis(800)),
             vec![
                 InputAction::Key {
                     key: LogicalKey::Lb,
                     phase: KeyPhase::Press,
+                    from_wheel: false,
                 },
                 InputAction::Key {
                     key: LogicalKey::Rb,
                     phase: KeyPhase::Press,
+                    from_wheel: false,
                 },
             ]
         );
         assert_eq!(
-            poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(260)),
+            poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(860)),
             vec![
                 InputAction::Key {
                     key: LogicalKey::Lb,
                     phase: KeyPhase::Release,
+                    from_wheel: false,
                 },
                 InputAction::Key {
                     key: LogicalKey::Rb,
                     phase: KeyPhase::Release,
+                    from_wheel: false,
                 },
             ]
         );
     }
 
     #[test]
-    fn disable_hold_exit_forwards_b_lb_rb_immediately_and_uses_r3_short_or_hold() {
+    fn r3_short_exits_to_native_and_hold_force_exits_app_in_all_apps() {
         let mut poller = InputPoller::new(true, None);
-        poller.set_disable_hold_exit(true);
+        assert!(poller.hold_exit_uses_r3());
         let t0 = Instant::now();
 
-        // Press B immediately emits Press; holding B does NOT force-exit
-        let p = poller.process_mask(InputMode::AppActive, BIT_BACK, t0);
+        // Short press R3 in AppActive -> ExitToNative on release
+        assert!(poller.process_mask(InputMode::AppActive, BIT_R3, t0).is_empty());
         assert_eq!(
-            p,
-            vec![InputAction::Key {
-                key: LogicalKey::Back,
-                phase: KeyPhase::Press,
-            }]
-        );
-        let held = poller.process_mask(InputMode::AppActive, BIT_BACK, t0 + Duration::from_millis(700));
-        assert!(held.is_empty());
-        let rel = poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(750));
-        assert_eq!(
-            rel,
-            vec![InputAction::Key {
-                key: LogicalKey::Back,
-                phase: KeyPhase::Release,
-            }]
-        );
-
-        // Short press R3 -> ExitToNative on release
-        assert!(poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(800)).is_empty());
-        assert_eq!(
-            poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(900)),
+            poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(120)),
             vec![InputAction::ExitToNative]
         );
 
-        // Hold R3 >= 550ms -> ForceExitApp back to Phone Hub desktop
-        assert!(poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(1000)).is_empty());
-        let exit = poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(1600));
-        assert_eq!(exit, vec![InputAction::ForceExitApp]);
-        // Release after hold must NOT emit ExitToNative
-        assert!(poller.process_mask(InputMode::AppActive, 0, t0 + Duration::from_millis(1660)).is_empty());
+        // Hold R3 >= 550ms in AppActive -> progress shown, then ForceExitApp back to home desktop
+        assert!(poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(200)).is_empty());
+        assert!(poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(450)).is_empty());
+        assert!(poller.hold_back_progress(t0 + Duration::from_millis(450)).is_some());
+        assert_eq!(
+            poller.process_mask(InputMode::AppActive, BIT_R3, t0 + Duration::from_millis(800)),
+            vec![InputAction::ForceExitApp]
+        );
+
+        // Continuing to hold R3 into HubHome after ForceExitApp, then releasing, must NOT trigger ExitToNative
+        assert!(poller.process_mask(InputMode::HubHome, BIT_R3, t0 + Duration::from_millis(840)).is_empty());
+        assert!(poller.process_mask(InputMode::HubHome, 0, t0 + Duration::from_millis(900)).is_empty());
     }
 }

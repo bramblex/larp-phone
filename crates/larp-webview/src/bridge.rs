@@ -146,11 +146,16 @@ fn handle_incoming(
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            if !host_version.is_empty() || !features.is_empty() {
+            let input_mode = val
+                .get("input_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !host_version.is_empty() || !features.is_empty() || !input_mode.is_empty() {
                 let meta_payload = json!({
                     "type": "welcome",
                     "host_version": host_version,
                     "features": features,
+                    "input_mode": input_mode,
                 });
                 let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&meta_payload)));
             }
@@ -235,6 +240,15 @@ fn handle_incoming(
                     "key": key,
                     "phase": phase,
                     "repeat": repeat,
+                });
+                let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&payload)));
+            }
+        }
+        Some("input_mode") => {
+            if let Some(mode) = val.get("mode").and_then(|v| v.as_str()) {
+                let payload = json!({
+                    "type": "input_mode",
+                    "mode": mode,
                 });
                 let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&payload)));
             }

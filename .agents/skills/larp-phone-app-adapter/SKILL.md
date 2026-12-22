@@ -39,7 +39,7 @@ In LarpPhone, **`runtime` defaults to `"webapp"`** — you write **ZERO streamin
 
 ### Step 2 — Design the 10-Key UX & `app.json` Contract
 
-LarpPhone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`, `back`, `fn1`, `fn2`, `lb`, `rb`). System toggle (`R3` / `H`, sticky `prefer_phone_on_open`) and OS force-exit (`Hold B/Backspace` ≥ 550 ms, or `Hold R3/H` ≥ 550 ms when `disable_hold_exit: true`) are owned by LarpPhone and never forwarded.
+LarpPhone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`, `back`, `fn1`, `fn2`, `lb`, `rb`) directly without hijacking `B / Backspace`. System toggle (short press `R3` / `C` / Mouse Middle, sticky `prefer_phone_on_open`) and OS force-exit (`Hold R3 / C / Mouse Middle` ≥ 550 ms inside any App) are owned by LarpPhone and never forwarded. Apps receive live device-mode updates via `window.larpPhoneApp.inputMode` / `keyHints` / `onInputMode(...)` (or `LarpPhoneCtrl` `welcome.input_mode` & `input_mode` events).
 
 1. **App ID** (`id`): ASCII slug `^[A-Za-z0-9_-]{1,64}$`, never `music`, `settings`, `os`, or `manager`.
 2. **VirtualHost Origin**: Static and local-backend WebApps automatically run at permanent port-free origin **`http://<app_id>.larpphone.local/`** (Secure Context enabled). Even when `backend.port = 0` allocates a fresh free port every run, `localStorage`, `IndexedDB`, `Cookies`, and sessions **never break**.
@@ -50,14 +50,15 @@ LarpPhone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`
 ### Step 3 — Implement Using `window.larpPhoneApp` (or Native Dual Named Pipes)
 
 For **Track 1 / 2 / 3 (WebApp)**:
-- Use `window.larpPhoneApp.onInput(({ key, phase, repeat }) => ...)` for 10-key control.
+- Use `window.larpPhoneApp.onInput(({ key, phase, repeat }) => ...)` for 10-key control (automatically receives both Gamepad and PC Keyboard/Mouse inputs including Mouse Wheel, LMB/RMB, and side buttons).
+- **Support BOTH Gamepad and PC KBM prompts**: never hardcode `A / B / X / Y / R3` text in your UI. Read `window.larpPhoneApp.inputMode` (`"gamepad" | "kbm"`) & `window.larpPhoneApp.keyHints`, and subscribe via `window.larpPhoneApp.onInputMode((mode, keyHints) => ...)` to update bottom key-hint bars and toasts live whenever the player switches devices.
 - Use `window.larpPhoneApp.onLifecycle(state => ...)` and `window.larpPhoneApp.onProfile((settings, profileSet) => ...)`.
 - Call `window.larpPhoneApp.exit()`, `.toast(text, ms)`, `.audioFocus('acquire'|'release')`, `.notify(...)`, `.navigate(urlOrPath)`.
 - `auto_audio_focus: true` and `auto_mute_on_blur: true` automatically handle `<video>/<audio>` volume, audio focus, and blur muting unless overridden.
 - For **Track 3 (`webapp.backend`)**: read `LARP_BACKEND_PORT`, `LARP_PHONE_DATA_DIR`, and `LARP_WEBAPP_ORIGIN` from env; bind `127.0.0.1:<LARP_BACKEND_PORT>`, expose `ready_path` (e.g. `/health`), and write all persistent state inside `LARP_PHONE_DATA_DIR`.
 
 For **Track 4 (Explicit Native)**:
-- Connect control plane via `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`) using duplex file I/O (`OpenOptions::read(true).write(true)` + `PeekNamedPipe` on Windows) speaking newline-delimited JSON (NDJSON: `hello`/`welcome`/`input`/`lifecycle`/`config_update`/`ping`/`pong`/`exit`).
+- Connect control plane via `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`) using duplex file I/O (`OpenOptions::read(true).write(true)` + `PeekNamedPipe` on Windows) speaking newline-delimited JSON (NDJSON: `hello`/`welcome`/`input`/`input_mode`/`lifecycle`/`config_update`/`ping`/`pong`/`exit`). Handle `welcome.input_mode` and `{"type":"input_mode","mode":"gamepad"|"kbm"}` so your rendered key-hint HUD switches seamlessly between Gamepad and PC KBM labels.
 - Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) using standard file write APIs (`OpenOptions::write(true)` in Rust, `fs.openSync(pipe, 'w')` in Node, `open(pipe, 'wb', buffering=0)` in Python — **zero helper subprocess**).
 - Write 1 `LPH1` handshake (`"LPH1"` + `ver=1` + `flags=0` + `u16 app_id_len` + `app_id`), then `LPF1` frames (`"LPF1"` + `u16 w` + `u16 h` + `u8 fmt` + `u8 flags` + `u16 0` + `u32 len` + pixels).
 - **Stop producing frames immediately on `blur` / `suspend`** (LarpPhone drains 500 ms blur grace in a 64 KiB bucket, then backpressure-freezes rogue background streams).

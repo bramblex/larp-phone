@@ -10,7 +10,8 @@
                        "crates/larp-gpu/src/lib.rs",
                        "crates/larp-gpu/src/barriers.rs",
                        "crates/larp-gpu/src/overlay.rs",
-                       "crates/larp-hle/src/modules/gameinput.rs"
+                       "crates/larp-hle/src/modules/gameinput.rs",
+                       "crates/larp-hle/src/modules/gameinput/mouse.rs"
                    ],
     "added_files":  [
                         {

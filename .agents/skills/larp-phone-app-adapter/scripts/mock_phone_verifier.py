@@ -564,12 +564,15 @@ def main() -> int:
             "type": "welcome",
             "protocol_version": 1,
             "host_version": "mock-1.0.0-alpha.1",
-            "features": ["hud_overlay_v1", "notify_silent_tag"],
+            "features": ["hud_overlay_v1", "notify_silent_tag", "input_mode_v1"],
             "app_id": app_id,
             "active": True,
+            "input_mode": "gamepad",
             "profile_set": "default",
             "settings": defaults,
         })
+        conn.send_json({"type": "input_mode", "mode": "kbm"})
+        conn.send_json({"type": "input_mode", "mode": "gamepad"})
         conn.send_json({"type": "lifecycle", "state": "focus"})
 
         ping_ts = int(time.time() * 1000)

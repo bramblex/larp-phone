@@ -24,7 +24,7 @@ pub const LPST_MAGIC: [u8; 4] = *b"LPST";
 pub const LPST_VERSION: u32 = 1;
 pub const PHONE_PROTOCOL_VERSION: u32 = 1;
 /// Additive host feature flags advertised in `PhoneToAppMessage::Welcome`.
-pub const HOST_FEATURES: &[&str] = &["hud_overlay_v1", "notify_silent_tag"];
+pub const HOST_FEATURES: &[&str] = &["hud_overlay_v1", "notify_silent_tag", "input_mode_v1"];
 
 pub const PIXEL_FORMAT_RGBA8: u32 = 0;
 pub const PIXEL_FORMAT_BGRA8: u32 = 1;
@@ -329,6 +329,12 @@ pub struct LpstStatus {
     pub width: u32,
     pub height: u32,
     pub dxgi_format: u32,
+    /// Monotonic count of upward mouse-wheel ticks swallowed while LarpPhone hijack is active (`+36..40`).
+    pub wheel_up_seq: u32,
+    /// Monotonic count of downward mouse-wheel ticks swallowed while LarpPhone hijack is active (`+40..44`).
+    pub wheel_down_seq: u32,
+    /// Last active input device reported by `larp` (`0 = unknown`, `1 = kbm`, `2 = gamepad`, `+44..48`).
+    pub last_input_kind: u32,
 }
 
 impl LpstStatus {
@@ -340,13 +346,53 @@ impl LpstStatus {
         if version != LPST_VERSION {
             return None;
         }
+        let (wheel_up_seq, wheel_down_seq, last_input_kind) = if raw.len() >= 48 {
+            (
+                u32::from_le_bytes(raw[36..40].try_into().ok()?),
+                u32::from_le_bytes(raw[40..44].try_into().ok()?),
+                u32::from_le_bytes(raw[44..48].try_into().ok()?),
+            )
+        } else {
+            (0, 0, 0)
+        };
         Some(Self {
             rt_hit_seq: u64::from_le_bytes(raw[8..16].try_into().ok()?),
             last_hit_ms: u64::from_le_bytes(raw[16..24].try_into().ok()?),
             width: u32::from_le_bytes(raw[24..28].try_into().ok()?),
             height: u32::from_le_bytes(raw[28..32].try_into().ok()?),
             dxgi_format: u32::from_le_bytes(raw[32..36].try_into().ok()?),
+            wheel_up_seq,
+            wheel_down_seq,
+            last_input_kind,
         })
+    }
+}
+
+/// Active player input device family advertised to LarpPhoneApps for live button-prompt switching.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputDeviceMode {
+    #[default]
+    Gamepad,
+    Kbm,
+    #[serde(other)]
+    Unknown,
+}
+
+impl InputDeviceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kbm => "kbm",
+            Self::Gamepad | Self::Unknown => "gamepad",
+        }
+    }
+
+    pub fn from_lpst_kind(kind: u32) -> Option<Self> {
+        match kind {
+            1 => Some(Self::Kbm),
+            2 => Some(Self::Gamepad),
+            _ => None,
+        }
     }
 }
 
@@ -427,6 +473,8 @@ pub enum PhoneToAppMessage {
         app_id: String,
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_mode: Option<InputDeviceMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         profile_set: Option<String>,
         #[serde(default, alias = "profile", skip_serializing_if = "Option::is_none")]
         settings: Option<serde_json::Value>,
@@ -435,6 +483,9 @@ pub enum PhoneToAppMessage {
         key: LogicalKey,
         phase: String,
         repeat: bool,
+    },
+    InputMode {
+        mode: InputDeviceMode,
     },
     Lifecycle {
         state: LifecycleState,
@@ -1026,12 +1077,38 @@ mod tests {
             features: HOST_FEATURES.iter().map(|s| s.to_string()).collect(),
             app_id: "demo".into(),
             active: true,
+            input_mode: Some(InputDeviceMode::Kbm),
             profile_set: Some("default".into()),
             settings: Some(serde_json::json!({ "volume": 50 })),
         };
         let encoded = serde_json::to_string(&welcome_new).unwrap();
         assert!(encoded.contains(r#""settings":{"volume":50}"#));
         assert!(encoded.contains(r#""host_version":"1.0.0-alpha.1""#));
+        assert!(encoded.contains(r#""input_mode":"kbm""#));
+
+        let mode_msg = PhoneToAppMessage::InputMode {
+            mode: InputDeviceMode::Kbm,
+        };
+        let mode_txt = serde_json::to_string(&mode_msg).unwrap();
+        assert_eq!(mode_txt, r#"{"type":"input_mode","mode":"kbm"}"#);
+        let parsed_mode: PhoneToAppMessage = serde_json::from_str(&mode_txt).unwrap();
+        assert!(matches!(
+            parsed_mode,
+            PhoneToAppMessage::InputMode {
+                mode: InputDeviceMode::Kbm
+            }
+        ));
+
+        let mut lpst = [0u8; STATUS_SHM_SIZE];
+        lpst[0..4].copy_from_slice(&LPST_MAGIC);
+        lpst[4..8].copy_from_slice(&LPST_VERSION.to_le_bytes());
+        lpst[8..16].copy_from_slice(&9u64.to_le_bytes());
+        lpst[36..40].copy_from_slice(&3u32.to_le_bytes());
+        lpst[40..44].copy_from_slice(&7u32.to_le_bytes());
+        lpst[44..48].copy_from_slice(&1u32.to_le_bytes());
+        let st = LpstStatus::decode(&lpst).expect("decode extended lpst");
+        assert_eq!((st.wheel_up_seq, st.wheel_down_seq, st.last_input_kind), (3, 7, 1));
+        assert_eq!(InputDeviceMode::from_lpst_kind(st.last_input_kind), Some(InputDeviceMode::Kbm));
 
         let legacy_welcome = r#"{"type":"welcome","protocol_version":1,"app_id":"demo","active":true,"profile":{"volume":30}}"#;
         let parsed: PhoneToAppMessage = serde_json::from_str(legacy_welcome).unwrap();

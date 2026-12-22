@@ -89,7 +89,9 @@ Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; out
 ```ts
 window.larpPhoneApp.version        // 1
 window.larpPhoneApp.hostVersion    // e.g. "1.0.0-alpha.1" (populated on Welcome)
-window.larpPhoneApp.features       // readonly string[], e.g. ["hud_overlay_v1", "notify_silent_tag"]
+window.larpPhoneApp.features       // readonly string[], e.g. ["hud_overlay_v1", "notify_silent_tag", "input_mode_v1"]
+window.larpPhoneApp.inputMode      // "gamepad" | "kbm" (auto-tracks active device)
+window.larpPhoneApp.keyHints       // Readonly<{ confirm, back, fn1, fn2, lb, rb, toggle, upDown, leftRight, nav }>
 window.larpPhoneApp.appId          // string
 window.larpPhoneApp.origin         // "http://<app_id>.larpphone.local" or remote origin
 window.larpPhoneApp.width / height // 512 / 1024
@@ -99,8 +101,9 @@ window.larpPhoneApp.profileSet     // string
 window.larpPhoneApp.profile        // Readonly<Record<string, unknown>>
 
 const unsub1 = window.larpPhoneApp.onInput(({ key, phase, repeat }) => {});
-const unsub2 = window.larpPhoneApp.onLifecycle((state) => {}); // "focus"|"blur"|"suspend"|"terminate"
-const unsub3 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
+const unsub2 = window.larpPhoneApp.onInputMode((mode, keyHints) => {}); // "gamepad" | "kbm"
+const unsub3 = window.larpPhoneApp.onLifecycle((state) => {}); // "focus"|"blur"|"suspend"|"terminate"
+const unsub4 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
 
 window.larpPhoneApp.exit(reason?: string);
 window.larpPhoneApp.toast(text: string, durationMs?: number);
@@ -148,8 +151,9 @@ All apps (WebApps via `webapp-host` and explicit Native apps) use two physically
 3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, LarpPhone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
 
 ### Control Plane (`LARP_PHONE_CTRL_PIPE`, NDJSON)
-- **Forward compatibility**: Both host and apps **MUST ignore unknown `type` values and unknown JSON fields**. Future additive host capabilities are advertised in `welcome.features` (alongside `welcome.host_version` and `welcome.settings`) without bumping `protocol_version: 1`.
-- **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`.
+- **Forward compatibility**: Both host and apps **MUST ignore unknown `type` values and unknown JSON fields**. Future additive host capabilities are advertised in `welcome.features` (alongside `welcome.host_version`, `welcome.input_mode`, and `welcome.settings`) without bumping `protocol_version: 1`.
+- **Live input mode (`input_mode_v1`)**: `welcome.input_mode` carries the initial device family (`"gamepad"` or `"kbm"`), and LarpPhone pushes `{"type":"input_mode","mode":"gamepad"|"kbm"}` whenever the player switches between controller and PC keyboard/mouse so apps can swap button prompts live.
+- **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`. PC KBM default mapping: `↑↓←→` / Mouse Wheel (`up`/`down`), `Enter` / `LMB` (`confirm`), `Backspace` / `RMB` (`back`), `R` (`fn1`), `F` (`fn2`), `Q` / `Mouse4` (`lb`), `E` / `Mouse5` (`rb`), `C` / `MMB` (`R3` system toggle + hold ≥ 550 ms force-exit).
 - **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
 
 ---

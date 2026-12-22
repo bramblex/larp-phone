@@ -28,7 +28,7 @@
   <h1 id="hdr">Vice City 待办</h1>
   <div class="origin" id="org"></div>
   <div class="list" id="list"></div>
-  <div class="hint">↑↓ 选择 · A 勾选完成 · X 新增 · B 返回桌面</div>
+  <div class="hint" id="hint">↑↓ 选择 · A 勾选完成 · X 新增 · B 返回桌面</div>
 <script>
   const app = window.larpPhoneApp;
   const KEY = 'larp_static_notes_v1';
@@ -40,6 +40,13 @@
   let idx = 0;
 
   function save() { localStorage.setItem(KEY, JSON.stringify(items)); }
+  function renderHints(mode, hints) {
+    const h = hints || app?.keyHints;
+    const isKbm = mode === 'kbm';
+    document.getElementById('hint').textContent = isKbm
+      ? `${h?.upDown || '滚轮/↑↓'} 选择 · ${h?.confirm || '左键/Enter'} 勾选 · ${h?.fn1 || 'R'} 新增 · ${h?.back || '右键/Back'} 返回`
+      : '↑↓ 选择 · A 勾选完成 · X 新增 · B 返回桌面';
+  }
   function render() {
     document.getElementById('hdr').textContent = app?.profile?.title || 'Vice City 待办';
     document.getElementById('org').textContent = 'Origin: ' + location.origin + ' (Secure=' + window.isSecureContext + ')';
@@ -55,6 +62,7 @@
   }
 
   app?.onProfile(() => render());
+  app?.onInputMode?.((mode, hints) => renderHints(mode, hints));
   app?.onInput(({ key, phase }) => {
     if (phase === 'release') return;
     if (key === 'up') idx = (idx - 1 + items.length) % items.length;
@@ -64,6 +72,7 @@
     else if (key === 'back') app.exit('user_back');
     render();
   });
+  renderHints(app?.inputMode, app?.keyHints);
   render();
 </script>
 </body>

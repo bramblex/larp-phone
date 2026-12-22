@@ -191,6 +191,8 @@ interface LarpPhoneAppSDK {
   readonly version: 1;
   readonly hostVersion: string;
   readonly features: readonly string[];
+  readonly inputMode: 'gamepad' | 'kbm';
+  readonly keyHints: Readonly<Record<string, string>>;
   readonly appId: string;
   readonly origin: string;
   readonly width: number;            // 512
@@ -201,6 +203,7 @@ interface LarpPhoneAppSDK {
   readonly profile: Readonly<Record<string, unknown>>;
 
   onInput(handler: (ev: { key: LogicalKey; phase: 'press' | 'repeat' | 'release'; repeat: boolean }) => void): () => void;
+  onInputMode(handler: (mode: 'gamepad' | 'kbm', keyHints: Readonly<Record<string, string>>) => void): () => void;
   onLifecycle(handler: (state: 'focus' | 'blur' | 'suspend' | 'terminate') => void): () => void;
   onProfile(handler: (settings: Record<string, unknown>, profileSet: string) => void): () => void;
 

@@ -8,7 +8,8 @@
 
 1. Write `app.json` (omit `runtime`, set `webapp.url`, optional `webapp.login_url`, `user_agent: "ios"|"android"`, `scripts: ["scripts/site.js"]`, `reload_url_on_settings` if `url` uses `{{setting}}`).
 2. Write `scripts/site.js` using `window.larpPhoneApp`:
-   - `app.onInput(({ key, phase }) => ...)` for all 10 keys (`lb`/`rb` great for tab/channel/volume shortcuts).
+   - `app.onInput(({ key, phase }) => ...)` for all 10 keys (`lb`/`rb` great for tab/channel/volume shortcuts; handles both Gamepad and PC KBM/Mouse Wheel automatically).
+   - `app.onInputMode((mode, hints) => ...)` if rendering any on-screen key hints or key-specific toast text.
    - `app.onLifecycle(state => ...)` and `app.onProfile(settings => ...)`.
    - `app.toast(...)` if redirected to a login wall; `app.exit('user_back')` on root `back`.
    - Never call `new WebSocket('ws://127.0.0.1:...')` from page JS — `window.larpPhoneApp` bridges through Rust IPC and is 100% immune to site CSP!
@@ -23,7 +24,7 @@
 1. Place HTML/JS/CSS/WASM assets under `www/` (`www/index.html`).
 2. In `app.json`, set `"webapp": { "static_dir": "www", "url": "/index.html", "fps": 20 }`.
 3. LarpPhone serves `www/` at permanent Secure Context origin **`http://<app_id>.larpphone.local/`** (with MIME types and HTTP `Range` support for media). `localStorage`, `IndexedDB`, ES modules, and WebAudio all work out of the box and persist across upgrades inside `apps/<id>/data/webview2/`.
-4. Use `window.larpPhoneApp.onInput` / `onProfile` / `exit` / `toast`.
+4. Use `window.larpPhoneApp.onInput` / `onInputMode` / `onProfile` / `exit` / `toast`.
 
 ---
 
@@ -47,6 +48,6 @@ Ideal for Python (`FastAPI` / `Flask` / `http.server`), Node (`Express` / `Hono`
 
 Use ONLY when WebView2 is unsuitable (action emulators, native GPU/WGC capture):
 1. Explicitly set `"runtime": "native"` and `"entry": { "cmd": "...", "args": [...], "cwd": "." }` in `app.json`.
-2. Connect directly to `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`, duplex NDJSON), send `hello`, handle 10-key `input` (`disable_hold_exit: true`, `key_release: true` for action games/emulators — `Hold R3/H` force-exits), `lifecycle`, `config_update`, `ping`.
+2. Connect directly to `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`, duplex NDJSON), send `hello`, handle 10-key `input` (`key_release: true` for action games/emulators — `Hold R3 / C / MMB` force-exits all apps; `B / Backspace / RMB` is never hijacked), `welcome.input_mode` + `input_mode` (live Gamepad/KBM prompt switching), `lifecycle`, `config_update`, `ping`.
 3. Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) with standard file write APIs (Rust `OpenOptions::write(true)`, Node `fs.openSync(pipe, 'w')`, Python `open(pipe, 'wb', buffering=0)` — zero helper subprocess), send 1 `LPH1` handshake, then `512×1024` `LPF1` (`BGRA8` or `RGBA8`) frames. Stop writing immediately on `blur` / `suspend`.
 4. Keep all writable files in `LARP_PHONE_DATA_DIR` (`apps/<id>/data/`) and ROMs in `apps/<id>/roms/` (both preserved across `.lpa` upgrades).
