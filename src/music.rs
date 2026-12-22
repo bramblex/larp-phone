@@ -11,6 +11,10 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use serde::{Deserialize, Serialize};
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::{Metadata as SymphoniaMetadata, MetadataOptions, MetadataRevision, StandardTagKey};
+use symphonia::core::probe::Hint;
 
 use crate::config::MusicConfig;
 
@@ -78,6 +82,7 @@ pub struct MusicSnapshot {
     pub elapsed_secs: f64,
     pub duration_secs: Option<f64>,
     pub lyrics: Vec<LyricLine>,
+    pub lyrics_synced: bool,
     pub current_lyric_idx: Option<usize>,
     pub tracks: Vec<TrackInfo>,
 }
@@ -111,6 +116,7 @@ struct SharedMusicState {
     play_started_at: Option<Instant>,
     duration_secs: Option<f64>,
     lyrics: Vec<LyricLine>,
+    lyrics_synced: bool,
     config_dirty: bool,
 }
 
@@ -137,6 +143,7 @@ impl MusicEngine {
             play_started_at: None,
             duration_secs: None,
             lyrics: Vec::new(),
+            lyrics_synced: false,
             config_dirty: false,
         }));
 
@@ -257,7 +264,7 @@ impl MusicEngine {
         };
         let current_lyric_idx = if g.lyrics.is_empty() {
             None
-        } else {
+        } else if g.lyrics_synced {
             let mut found = None;
             for (i, line) in g.lyrics.iter().enumerate() {
                 if line.time <= elapsed + 0.15 {
@@ -267,6 +274,16 @@ impl MusicEngine {
                 }
             }
             found
+        } else {
+            // Unsynced embedded plain-text lyrics: estimate visible line smoothly by playback progress.
+            match g.duration_secs {
+                Some(d) if d > 1.0 && g.lyrics.len() > 1 => {
+                    let prog = (elapsed / d).clamp(0.0, 1.0);
+                    let idx = ((g.lyrics.len() - 1) as f64 * prog).round() as usize;
+                    Some(idx.min(g.lyrics.len() - 1))
+                }
+                _ => Some(0),
+            }
         };
         let (title, artist) = g
             .playing_idx
@@ -289,6 +306,7 @@ impl MusicEngine {
             elapsed_secs: elapsed,
             duration_secs: g.duration_secs,
             lyrics: g.lyrics.clone(),
+            lyrics_synced: g.lyrics_synced,
             current_lyric_idx,
             tracks: g.tracks.clone(),
         }
@@ -825,10 +843,7 @@ fn music_worker_loop(
             }
         }
 
-        let lyrics = lrc_path
-            .filter(|p| p.exists())
-            .map(|p| load_lrc_file(&p))
-            .unwrap_or_default();
+        let (lyrics, lyrics_synced) = load_track_lyrics(&path, lrc_path.as_deref());
 
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
         g.playing_idx = Some(idx);
@@ -838,7 +853,14 @@ fn music_worker_loop(
         g.elapsed_base = Duration::ZERO;
         g.play_started_at = Some(Instant::now());
         g.duration_secs = duration;
+        let has_lyrics = !lyrics.is_empty();
         g.lyrics = lyrics;
+        g.lyrics_synced = lyrics_synced;
+        if has_lyrics {
+            if let Some(t) = g.tracks.get_mut(idx) {
+                t.has_lrc = true;
+            }
+        }
         g.config_dirty = true;
     };
 
@@ -1101,9 +1123,20 @@ fn walk_audio(dir: &Path, depth: usize, out: &mut Vec<(TrackInfo, PathBuf)>) {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Unknown")
                 .to_string();
-            let (title, artist) = parse_track_name(&file_name);
+            let (mut title, mut artist) = parse_track_name(&file_name);
             let lrc_path = path.with_extension("lrc");
-            let has_lrc = lrc_path.exists();
+            let mut has_lrc = lrc_path.exists();
+            if let Some(meta) = extract_embedded_metadata(&path) {
+                if let Some(t) = meta.title {
+                    title = t;
+                }
+                if let Some(a) = meta.artist {
+                    artist = a;
+                }
+                if !meta.raw_lyrics.is_empty() {
+                    has_lrc = true;
+                }
+            }
             out.push((
                 TrackInfo {
                     id: 0,
@@ -1137,6 +1170,186 @@ fn parse_track_name(file_name: &str) -> (String, String) {
     )
 }
 
+#[derive(Default, Debug)]
+struct EmbeddedMetadata {
+    title: Option<String>,
+    artist: Option<String>,
+    raw_lyrics: Vec<String>,
+}
+
+fn is_lyric_tag_key(key: &str) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    let base = k.split('!').next().unwrap_or(&k);
+    let base = base.strip_prefix("txxx:").unwrap_or(base).trim();
+    matches!(
+        base,
+        "lyrics" | "lyric" | "unsyncedlyrics" | "unsynced lyrics" | "syncedlyrics" | "synced lyrics" | "uslt" | "ult" | "©lyr"
+    ) || base.contains("lyric")
+}
+
+/// Repairs legacy Chinese ID3v2 tags where GBK bytes were stored under ISO-8859-1 (encoding 0).
+fn fix_possible_gbk_in_latin1(s: &str) -> String {
+    let mut has_high_latin1 = false;
+    let mut all_latin1 = true;
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if cp > 0xFF {
+            all_latin1 = false;
+            break;
+        }
+        if cp >= 0x80 {
+            has_high_latin1 = true;
+        }
+    }
+    if !all_latin1 || !has_high_latin1 {
+        return s.to_string();
+    }
+    let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
+    let (decoded, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+    if had_errors {
+        return s.to_string();
+    }
+    let cjk_count = decoded
+        .chars()
+        .filter(|&c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3000..=0x303F | 0xFF00..=0xFFEF))
+        .count();
+    if cjk_count > 0 {
+        decoded.into_owned()
+    } else {
+        s.to_string()
+    }
+}
+
+fn clean_tag_text(raw: &str) -> Option<String> {
+    let fixed = fix_possible_gbk_in_latin1(raw);
+    let trimmed = fixed.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn normalize_artist_tag(raw: &str) -> Option<String> {
+    let cleaned = clean_tag_text(raw)?;
+    // Normalize common multi-artist tag separators (e.g. "A;B" or "A\0B") for clean display.
+    let parts: Vec<&str> = cleaned
+        .split([';', '\0'])
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" / "))
+    }
+}
+
+fn collect_revision_tags(rev: &MetadataRevision, out: &mut EmbeddedMetadata) {
+    for tag in rev.tags() {
+        let val = tag.value.to_string();
+        match tag.std_key {
+            Some(StandardTagKey::TrackTitle) => {
+                if out.title.is_none() {
+                    out.title = clean_tag_text(&val);
+                }
+            }
+            Some(StandardTagKey::Artist) => {
+                if out.artist.is_none() {
+                    out.artist = normalize_artist_tag(&val);
+                }
+            }
+            Some(StandardTagKey::Lyrics) => {
+                if let Some(txt) = clean_tag_text(&val) {
+                    out.raw_lyrics.push(txt);
+                }
+            }
+            Some(StandardTagKey::Lyricist) => {}
+            _ => {
+                if is_lyric_tag_key(&tag.key) {
+                    if let Some(txt) = clean_tag_text(&val) {
+                        out.raw_lyrics.push(txt);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn drain_metadata_log(mut meta: SymphoniaMetadata<'_>, out: &mut EmbeddedMetadata) {
+    loop {
+        if let Some(rev) = meta.current() {
+            collect_revision_tags(rev, out);
+        }
+        if meta.pop().is_none() {
+            break;
+        }
+    }
+}
+
+fn extract_embedded_metadata(path: &Path) -> Option<EmbeddedMetadata> {
+    let file = File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .ok()?;
+
+    let mut out = EmbeddedMetadata::default();
+    if let Some(md) = probed.metadata.get() {
+        drain_metadata_log(md, &mut out);
+    }
+    drain_metadata_log(probed.format.metadata(), &mut out);
+    Some(out)
+}
+
+fn parse_plain_lyrics(text: &str) -> Vec<LyricLine> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| LyricLine {
+            time: 0.0,
+            text: l.to_string(),
+        })
+        .collect()
+}
+
+fn parse_lyric_candidates(candidates: &[String]) -> (Vec<LyricLine>, bool) {
+    // Prefer any candidate containing synchronized LRC timestamps.
+    for raw in candidates {
+        let synced = parse_lrc(raw);
+        if !synced.is_empty() {
+            return (synced, true);
+        }
+    }
+    // Fall back to unsynchronized plain-text lyrics when present.
+    for raw in candidates {
+        let plain = parse_plain_lyrics(raw);
+        if !plain.is_empty() {
+            return (plain, false);
+        }
+    }
+    (Vec::new(), false)
+}
+
+/// Loads lyrics for a track: external `.lrc` takes precedence, falling back to embedded container tags.
+pub fn load_track_lyrics(audio_path: &Path, lrc_path: Option<&Path>) -> (Vec<LyricLine>, bool) {
+    if let Some(lp) = lrc_path.filter(|p| p.exists()) {
+        let ext_lines = load_lrc_file(lp);
+        if !ext_lines.is_empty() {
+            return (ext_lines, true);
+        }
+    }
+    if let Some(meta) = extract_embedded_metadata(audio_path) {
+        return parse_lyric_candidates(&meta.raw_lyrics);
+    }
+    (Vec::new(), false)
+}
+
 fn load_lrc_file(path: &Path) -> Vec<LyricLine> {
     let Ok(bytes) = fs::read(path) else { return Vec::new() };
     let text = match String::from_utf8(bytes.clone()) {
@@ -1149,9 +1362,34 @@ fn load_lrc_file(path: &Path) -> Vec<LyricLine> {
     parse_lrc(&text)
 }
 
+/// Strips enhanced-LRC inline word timestamps such as `<00:12.34>` from lyric text.
+fn strip_inline_lrc_tags(s: &str) -> String {
+    if !s.contains('<') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('>') {
+            let inner = &after_open[..close];
+            if parse_lrc_timestamp(inner).is_some() {
+                rest = &after_open[close + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     let mut lines = Vec::new();
-    for raw in text.lines() {
+    let mut offset_secs: f64 = 0.0;
+    for raw in text.trim_start_matches('\u{feff}').lines() {
         let mut rest = raw.trim();
         let mut times = Vec::new();
         while rest.starts_with('[') {
@@ -1161,10 +1399,19 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
                 times.push(sec);
                 rest = &rest[end + 1..];
             } else {
+                if let Some((k, v)) = tag.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("offset") {
+                        if let Ok(ms) = v.trim().parse::<f64>() {
+                            // Standard LRC: positive offset shifts lyrics earlier (smaller timestamp).
+                            offset_secs = ms / 1000.0;
+                        }
+                    }
+                }
                 break;
             }
         }
-        let lyric = rest.trim();
+        let cleaned = strip_inline_lrc_tags(rest);
+        let lyric = cleaned.trim();
         if lyric.is_empty() || times.is_empty() {
             continue;
         }
@@ -1175,14 +1422,35 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
             });
         }
     }
+    if offset_secs.abs() > f64::EPSILON {
+        for line in &mut lines {
+            line.time = (line.time - offset_secs).max(0.0);
+        }
+    }
     lines.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
     lines
 }
 
 fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
-    let (m_str, s_str) = tag.split_once(':')?;
-    let min: f64 = m_str.parse().ok()?;
-    let sec: f64 = s_str.parse().ok()?;
+    let tag = tag.trim();
+    let (m_str, s_part) = tag.split_once(':')?;
+    let min: f64 = m_str.trim().parse().ok()?;
+    if min < 0.0 {
+        return None;
+    }
+    let sec: f64 = if let Some((whole, frac)) = s_part.split_once(':') {
+        // Non-standard `[mm:ss:xx]` or `[mm:ss:xxx]` timestamp format
+        let w: f64 = whole.trim().parse().ok()?;
+        let frac = frac.trim();
+        let f_val: f64 = frac.parse().ok()?;
+        let scale = 10f64.powi(frac.len().clamp(1, 6) as i32);
+        w + f_val / scale
+    } else {
+        s_part.trim().parse().ok()?
+    };
+    if sec < 0.0 || !sec.is_finite() {
+        return None;
+    }
     Some(min * 60.0 + sec)
 }
 
@@ -1192,12 +1460,97 @@ mod tests {
 
     #[test]
     fn parses_lrc_timestamps() {
-        let raw = "[00:12.50][01:02.00] Hello World\n[00:05.10] First Line\n[ti:Title]\n";
+        let raw = "\u{feff}[offset:500]\n[00:12.50][01:02:25] <00:12.50>Hello <00:13.00>World\n[00:05.100] First Line\n[ti:Title]\n";
         let lines = parse_lrc(raw);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].text, "First Line");
-        assert!((lines[0].time - 5.10).abs() < 0.01);
-        assert!((lines[2].time - 62.00).abs() < 0.01);
+        assert!((lines[0].time - 4.60).abs() < 0.01);
+        assert_eq!(lines[1].text, "Hello World");
+        assert!((lines[1].time - 12.00).abs() < 0.01);
+        assert!((lines[2].time - 61.75).abs() < 0.01);
+    }
+
+    #[test]
+    fn repairs_gbk_bytes_stored_in_latin1_tag() {
+        let (gbk_bytes, _, _) = encoding_rs::GBK.encode("晴天 - 周杰伦");
+        let garbled_latin1: String = gbk_bytes.iter().map(|&b| b as char).collect();
+        assert_eq!(fix_possible_gbk_in_latin1(&garbled_latin1), "晴天 - 周杰伦");
+        // True UTF-8 Chinese and pure ASCII remain untouched.
+        assert_eq!(fix_possible_gbk_in_latin1("晴天 - 周杰伦"), "晴天 - 周杰伦");
+        assert_eq!(fix_possible_gbk_in_latin1("Always Online"), "Always Online");
+    }
+
+    #[test]
+    fn extracts_embedded_id3v2_uslt_lyrics_and_tags() {
+        fn syncsafe(n: u32) -> [u8; 4] {
+            [
+                ((n >> 21) & 0x7f) as u8,
+                ((n >> 14) & 0x7f) as u8,
+                ((n >> 7) & 0x7f) as u8,
+                (n & 0x7f) as u8,
+            ]
+        }
+        fn make_v24_frame(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(id);
+            out.extend_from_slice(&syncsafe(payload.len() as u32));
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(payload);
+            out
+        }
+
+        let mut frames = Vec::new();
+        let mut tit2 = vec![3u8]; // UTF-8
+        tit2.extend_from_slice("测试歌曲".as_bytes());
+        frames.extend(make_v24_frame(b"TIT2", &tit2));
+
+        let mut tpe1 = vec![3u8];
+        tpe1.extend_from_slice("歌手A;歌手B".as_bytes());
+        frames.extend(make_v24_frame(b"TPE1", &tpe1));
+
+        let mut uslt = vec![3u8, b'z', b'h', b'o', 0]; // UTF-8, lang=zho, empty desc
+        uslt.extend_from_slice("[00:01.00]第一句歌词\n[00:05.500]第二句歌词".as_bytes());
+        frames.extend(make_v24_frame(b"USLT", &uslt));
+
+        let mut mp3_bytes = Vec::new();
+        mp3_bytes.extend_from_slice(b"ID3");
+        mp3_bytes.extend_from_slice(&[4, 0, 0]); // ID3v2.4.0
+        mp3_bytes.extend_from_slice(&syncsafe(frames.len() as u32));
+        mp3_bytes.extend_from_slice(&frames);
+        // Append two minimal valid MPEG1 Layer III 128kbps 44.1kHz stereo frames (417 bytes each)
+        for _ in 0..2 {
+            let mut frame = vec![0u8; 417];
+            frame[0] = 0xFF;
+            frame[1] = 0xFB;
+            frame[2] = 0x90;
+            frame[3] = 0x00;
+            mp3_bytes.extend_from_slice(&frame);
+        }
+
+        let tmp = std::env::temp_dir().join(format!("phone_hub_uslt_test_{}.mp3", std::process::id()));
+        fs::write(&tmp, &mp3_bytes).expect("write temp mp3");
+        let meta = extract_embedded_metadata(&tmp).expect("probe embedded metadata");
+        let (lyrics, synced) = load_track_lyrics(&tmp, None);
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(meta.title.as_deref(), Some("测试歌曲"));
+        assert_eq!(meta.artist.as_deref(), Some("歌手A / 歌手B"));
+        assert!(synced);
+        assert_eq!(lyrics.len(), 2);
+        assert_eq!(lyrics[0].text, "第一句歌词");
+        assert!((lyrics[0].time - 1.0).abs() < 0.01);
+        assert_eq!(lyrics[1].text, "第二句歌词");
+        assert!((lyrics[1].time - 5.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn falls_back_to_plain_lyrics_when_no_timestamps() {
+        let candidates = vec!["第一行纯文本歌词\n\n第二行纯文本歌词".to_string()];
+        let (lines, synced) = parse_lyric_candidates(&candidates);
+        assert!(!synced);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "第一行纯文本歌词");
+        assert_eq!(lines[1].text, "第二行纯文本歌词");
     }
 
     #[test]

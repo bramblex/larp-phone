@@ -321,14 +321,14 @@ impl PhoneRenderer {
         self.fill_rounded_rect(buf, 24, 260, 464, 156, 20, Rgba(15, 22, 32, 235));
         self.stroke_rounded_rect(buf, 24, 260, 464, 156, 20, 1, Rgba(48, 66, 90, 160));
         if music.lyrics.is_empty() {
-            self.draw_text(
+            self.draw_text_centered(
                 buf,
-                168,
+                24,
                 326,
-                "暂无 .lrc 同步歌词",
+                "暂无歌词",
                 17.0,
                 Rgba(120, 138, 165, 255),
-                240,
+                464,
             );
         } else {
             let cur = music.current_lyric_idx.unwrap_or(0);
