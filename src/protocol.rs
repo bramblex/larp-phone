@@ -20,6 +20,10 @@ pub const FLAG_HIJACK_INPUT: u32 = 1 << 2;
 pub const FLAG_HUB_READY: u32 = 1 << 3;
 /// Writer uses odd `frame_seq` while copying pixels and even `frame_seq` (>= 2) when stable.
 pub const FLAG_SEQLOCK: u32 = 1 << 4;
+/// Mapping uses a 3-slot lock-free triple buffer (`+44` slot_stride, `+48` latest_slot, `+52` reading_slot).
+pub const FLAG_TRIPLE_BUFFER: u32 = 1 << 5;
+pub const TRIPLE_BUFFER_SLOTS: usize = 3;
+pub const SLOT_NONE: u32 = u32::MAX;
 
 pub const DEFAULT_STREAM_SHM: &str = r"Local\LarpPhoneStreamFB";
 pub const DEFAULT_STATUS_SHM: &str = r"Local\LarpPhoneStatus";
