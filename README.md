@@ -58,12 +58,21 @@ While inside Phone Hub or any plugin app, **only** the 11 phone keys below are e
 
 ## Quick Start
 
-### 1. Build `larp` with Phone Hub support (`feat/phone-hub`)
-Use the clean `feat/phone-hub` branch (no force-feedback dependencies) and enable `mode = shm` in `phone-stream.ini`.
+### Option A: Download Portable Bundle (Recommended)
+Download `larp-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/larp-phone-hub/releases) — includes patched `larp.exe`, `phone-hub.exe`, `phone-shm-sink.exe`, and all upstream runtime DLLs.
 
-### 2. Build & Run `phone-hub`
+### Option B: Build from Source (Patch-based, no `larp` fork required)
+This repository ships self-contained upstream patches under [`larp-patch/`](larp-patch/) (`phone_stream.rs`, minimal 4-file `hooks.patch`, and pinned `upstream.json`):
+
 ```powershell
-cargo build --release
+# 1. Fetch vanilla upstream larp (pinned release/commit in larp-patch/upstream.json), apply patches & build larp.exe
+.\larp-patch\apply-and-build.ps1 -Test
+
+# Or target a specific upstream larp release tag (e.g. v1.4.0):
+.\larp-patch\apply-and-build.ps1 -Fetch -Ref v1.4.0 -Test
+
+# 2. Build & run Phone Hub
+cargo build --release --bins
 .\target\release\phone-hub.exe --config ..\phone-hub.json
 ```
 
