@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LarpPhone — GTA VI (larp) 游戏内统一 WebView2 智能手机系统与 .lpa 应用生态</title>
+  <meta name="description" content="把真手机塞进 GTA VI 莱奥尼达：在游戏手机屏幕里直接刷短剧、玩 GBA 宝可梦、逛 X / TikTok、看 B 站直播、听本地歌单并在游戏顶部悬浮原生歌词与通知胶囊。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="LarpPhone — In-Game Smartphone OS for GTA VI (larp)">
+  <meta property="og:description" content="Play GBA Pokémon, watch vertical dramas, browse X/TikTok & enjoy native HDR/FG lyrics overlays right inside GTA VI's in-game smartphone.">
+  <meta property="og:image" content="https://bramblex.github.io/larp-phone/assets/images/og-cover.jpg">
+  <meta property="og:url" content="https://bramblex.github.io/larp-phone/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- ================= NAVBAR ================= -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img class="brand-mark" src="favicon.svg" alt="LarpPhone">
+        <span class="brand-name">LARPPHONE</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Main navigation">
+        <a href="#showcase" data-i18n="nav.showcase">实机演示</a>
+        <a href="#leonida-ui" data-i18n="nav.ui">三端视觉</a>
+        <a href="#tutorial" data-i18n="nav.tutorial">上手教程</a>
+        <a href="#controls" data-i18n="nav.controls">键位操作</a>
+        <a href="#apps" data-i18n="nav.apps">应用商店</a>
+        <a href="#develop" data-i18n="nav.develop">开发适配</a>
+        <a href="#faq" data-i18n="nav.faq">常见问题</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language switcher">
+          <button type="button" class="lang-btn active" data-lang="zh">中文</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="btn btn-primary btn-sm nav-dl-btn" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="nav.download">下载整合包</a>
+        <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Menu">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ================= HERO ================= -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div>
+            <a class="release-pill" href="https://github.com/bramblex/larp-phone/releases" target="_blank" rel="noopener">
+              <span class="dot"></span>
+              <span id="release-pill-text" data-i18n="hero.badge">最新整合包 · larp-v1.4-rc.3-v1.0.0-alpha.2</span>
+            </a>
+            <h1 class="hero-title">
+              <span data-i18n="hero.titlePre">把一台真智能手机</span><br>
+              <span class="grad-text" data-i18n="hero.titleHighlight">塞进 GTA VI 游戏手里</span>
+            </h1>
+            <p class="hero-desc" data-i18n="hero.desc">
+              面向 GTA VI (larp) 的单二进制 WebView2 手机系统与 .lpa 应用生态。坐车副驾打 GBA 宝可梦、停车刷短剧、看直播、逛 X/TikTok、听本地音乐并在游戏顶部渲染原生 HDR/帧生成歌词胶囊——全程无需切屏，手柄与键鼠无缝操控。
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="hero.ctaDownload">⬇ 下载绿色整合包</a>
+              <a class="btn btn-secondary" href="#tutorial" data-i18n="hero.ctaTutorial">📖 3 分钟图文教程</a>
+              <a class="btn btn-ghost" href="https://github.com/bramblex/larp-phone" target="_blank" rel="noopener" data-i18n="hero.ctaGithub">GitHub 仓库</a>
+            </div>
+            <div class="hero-meta">
+              <span data-i18n="hero.meta1">✓ 解压即用 · 零黑框启动器</span>
+              <span data-i18n="hero.meta2">✓ 不覆盖存档与缓存</span>
+              <span data-i18n="hero.meta3">✓ GPL-3.0 开源免费</span>
+            </div>
+          </div>
+
+          <div class="hero-media">
+            <div class="cinema-frame">
+              <video id="hero-video" autoplay muted loop playsinline preload="metadata" poster="assets/images/game-car-drama.webp">
+                <source src="assets/videos/hero-reel.mp4" type="video/mp4">
+              </video>
+              <div class="cinema-badge">
+                <span class="rec-dot"></span>
+                <span data-i18n="hero.liveBadge">GTA VI (larp) 实机录制 · 零剪辑画中画特效</span>
+              </div>
+              <div class="cinema-controls">
+                <button type="button" class="cinema-btn" id="hero-play-toggle" data-i18n="hero.btnPause">⏸ 暂停</button>
+                <a class="cinema-btn" href="#showcase" data-i18n="hero.btnTheater">🎬 查看带声实机演示</a>
+              </div>
+            </div>
+            <div class="floating-phone-badge" data-zoomable title="LarpPhone OS">
+              <img src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone OS Leonida Sunset">
+            </div>
+          </div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="tele-card">
+            <div class="tele-val" data-i18n="hero.t1Val">单二进制</div>
+            <div class="tele-lbl" data-i18n="hero.t1Lbl">内置系统 WebView2 · 零外部浏览器</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-val" data-i18n="hero.t2Val">3 槽无锁 SHM</div>
+            <div class="tele-lbl" data-i18n="hero.t2Lbl">512×1024 零拷贝直推游戏手机屏</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-val" data-i18n="hero.t3Val">双 Named Pipe</div>
+            <div class="tele-lbl" data-i18n="hero.t3Lbl">控制面 + 视频面隔离 · 零 WebSocket</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-val" data-i18n="hero.t4Val">手柄 + 键鼠</div>
+            <div class="tele-lbl" data-i18n="hero.t4Lbl">仅独占 11 键 · WASD 与视角完全保留</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-val" data-i18n="hero.t5Val">原生胶囊 Overlay</div>
+            <div class="tele-lbl" data-i18n="hero.t5Lbl">兼容 HDR / 超宽屏 / 2x·3x 帧生成</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= LIVE FOOTAGE THEATER ================= -->
+    <section class="section section-alt" id="showcase">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-eyebrow" data-i18n="theater.eyebrow">LIVE IN-GAME FOOTAGE</div>
+          <h2 class="sec-title" data-i18n="theater.title">眼见为实：实机视频与游戏截图</h2>
+          <p class="sec-sub" data-i18n="theater.sub">全部画面均直接录制自 GTA VI (larp) 实机运行环境。手机屏幕内容实时渲染进游戏 3D 手机材质，随角色手部动作与光影自然移动。</p>
+        </div>
+
+        <div class="theater-wrap">
+          <div class="theater-player">
+            <video id="theater-video" controls playsinline preload="metadata" poster="assets/images/game-gba-night.webp">
+              <source src="assets/videos/demo-gba-nightdrive.mp4" type="video/mp4">
+            </video>
+            <div class="theater-caption">
+              <div>
+                <h3 id="theater-title" data-i18n="theater.c1Title">夜游莱奥尼达副驾 · 手机实机玩 GBA《宝可梦》</h3>
+                <p id="theater-desc" data-i18n="theater.c1Desc">乘车穿梭霓虹街道，掏出手机用纯 Rust 原生 GBA 模拟器 60 FPS 畅玩卡带。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="theater-playlist">
+            <button type="button" class="clip-card active" data-clip="gba">
+              <div class="clip-thumb">
+                <img src="assets/images/game-gba-night.webp" alt="GBA Emulator Night Drive" loading="lazy">
+                <div class="clip-play-icon">▶</div>
+              </div>
+              <div class="clip-meta">
+                <h4 data-i18n="theater.c1Title">夜游莱奥尼达副驾 · 手机实机玩 GBA《宝可梦》</h4>
+                <p data-i18n="theater.c1Desc">乘车穿梭霓虹街道，掏出手机用纯 Rust 原生 GBA 模拟器 60 FPS 畅玩卡带。</p>
+                <span class="clip-tag" data-i18n="theater.c1Tag">Native · 60 FPS</span>
+              </div>
+            </button>
+
+            <button type="button" class="clip-card" data-clip="drama">
+              <div class="clip-thumb">
+                <img src="assets/images/game-car-drama.webp" alt="Car Vertical Video & Lyrics" loading="lazy">
+                <div class="clip-play-icon">▶</div>
+              </div>
+              <div class="clip-meta">
+                <h4 data-i18n="theater.c2Title">皮卡驾驶室第一人称 · 刷竖屏短剧 + 原生歌词胶囊</h4>
+                <p data-i18n="theater.c2Desc">主驾视角看红果短剧竖屏高清剧集，游戏画面顶部同步悬浮音乐歌词。</p>
+                <span class="clip-tag" data-i18n="theater.c2Tag">WebApp + Overlay</span>
+              </div>
+            </button>
+
+            <button type="button" class="clip-card" data-clip="rooftop">
+              <div class="clip-thumb">
+                <img src="assets/images/game-rooftop-home.webp" alt="Rooftop App Switch" loading="lazy">
+                <div class="clip-play-icon">▶</div>
+              </div>
+              <div class="clip-meta">
+                <h4 data-i18n="theater.c3Title">任务掩体间隙 · 随时切出 LarpPhone 桌面换应用</h4>
+                <p data-i18n="theater.c3Desc">天台与保龄球馆激战掩体后随手掏手机，长按退出键回桌面自由切换应用。</p>
+                <span class="clip-tag" data-i18n="theater.c3Tag">即时切换</span>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="stills-grid">
+          <figure class="still-card" data-zoomable>
+            <img src="assets/images/game-car-drama.webp" alt="In-car vertical drama and lyrics" loading="lazy">
+            <figcaption class="still-cap" data-i18n="theater.s1Cap">车内第一人称：手机刷竖屏短剧 + 顶部同步歌词</figcaption>
+          </figure>
+          <figure class="still-card" data-zoomable>
+            <img src="assets/images/game-gba-night.webp" alt="Night drive GBA emulator" loading="lazy">
+            <figcaption class="still-cap" data-i18n="theater.s2Cap">夜车副驾实机：57 FPS 运行 GBA 掌机模拟器</figcaption>
+          </figure>
+          <figure class="still-card" data-zoomable>
+            <img src="assets/images/game-action-cover.webp" alt="Kingpin bowling alley cover phone" loading="lazy">
+            <figcaption class="still-cap" data-i18n="theater.s3Cap">保龄球馆激战掩体后掏出手机摸鱼追剧</figcaption>
+          </figure>
+          <figure class="still-card" data-zoomable>
+            <img src="assets/images/game-marina-sun.webp" alt="Leonida marina phone" loading="lazy">
+            <figcaption class="still-cap" data-i18n="theater.s4Cap">莱奥尼达阳光码头：室外自然光下的游戏手机画面</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 3-END LEONIDA UI SHOWCASE ================= -->
+    <section class="section" id="leonida-ui">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-eyebrow" data-i18n="ui.eyebrow">UNIFIED LEONIDA DESIGN</div>
+          <h2 class="sec-title" data-i18n="ui.title">三端视觉统一：手机 OS · 启动器 · 桌面管理窗</h2>
+          <p class="sec-sub" data-i18n="ui.sub">告别简陋命令行黑框。最新版 v1.0.0-alpha.2 采用统一的 GTA VI / Leonida 霓虹日落视觉语言，所有界面均由内置系统 WebView2 渲染。</p>
+        </div>
+
+        <div class="showcase-grid">
+          <div class="phone-stage">
+            <div class="pill-tabs">
+              <button type="button" class="pill-tab active" data-phone-screen="home" data-i18n="ui.tabHome">3×4 多页桌面</button>
+              <button type="button" class="pill-tab" data-phone-screen="music" data-i18n="ui.tabMusic">Vice Radio 音乐</button>
+              <button type="button" class="pill-tab" data-phone-screen="settings" data-i18n="ui.tabSettings">3 Tab 系统设置</button>
+            </div>
+            <div class="phone-bezel" data-zoomable>
+              <img id="phone-preview-img" src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone OS Preview">
+            </div>
+            <div class="theme-swatches" id="phone-theme-swatches">
+              <button type="button" class="swatch-btn active" data-phone-theme="sunset">
+                <span class="swatch-dot" style="background:linear-gradient(135deg,#ff2e93,#ffb84d)"></span>
+                <span data-i18n="ui.wpSunset">Leonida 日落</span>
+              </button>
+              <button type="button" class="swatch-btn" data-phone-theme="midnight">
+                <span class="swatch-dot" style="background:linear-gradient(135deg,#1e1348,#00e5ff)"></span>
+                <span data-i18n="ui.wpMidnight">Vice 午夜</span>
+              </button>
+              <button type="button" class="swatch-btn" data-phone-theme="gold">
+                <span class="swatch-dot" style="background:linear-gradient(135deg,#d96b43,#f6b856)"></span>
+                <span data-i18n="ui.wpGold">Keys 海岸金</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="desktop-stack">
+            <article class="ui-card">
+              <div class="ui-card-img" data-zoomable>
+                <img src="assets/images/ui-launcher.webp" alt="Launcher.exe UI" loading="lazy">
+              </div>
+              <div class="ui-card-body">
+                <h3 data-i18n="ui.cardLauncherTitle">Launcher.exe 零黑框启动器</h3>
+                <p data-i18n="ui.cardLauncherDesc">内置原生文件夹选择器定位 game_scarlett_master.exe、一键创建无黑框桌面图标、Series S / X 预设切换、3 秒自动启动。</p>
+              </div>
+            </article>
+
+            <article class="ui-card">
+              <div class="ui-card-img" data-zoomable>
+                <img src="assets/images/ui-manager-overlay.webp" alt="Overlay Capsule Configurator" loading="lazy">
+              </div>
+              <div class="ui-card-body">
+                <h3 data-i18n="ui.cardOverlayTitle">游戏内原生歌词 & 通知胶囊配置器</h3>
+                <p data-i18n="ui.cardOverlayDesc">可视化调整 6 锚点、X/Y 偏移与 50%–250% 缩放，实时预览并可一键发送测试通知。</p>
+              </div>
+            </article>
+
+            <article class="ui-card wide">
+              <div class="ui-card-img" data-zoomable>
+                <img src="assets/images/ui-manager-store.webp" alt="Built-in App Store Manager" loading="lazy">
+              </div>
+              <div class="ui-card-body">
+                <h3 data-i18n="ui.cardStoreTitle">内置 .lpa 应用商店 & 拖拽桌面排序</h3>
+                <p data-i18n="ui.cardStoreDesc">直接拉取官方 registry.json 一键安装、SHA-256 自动校验；支持拖拽本地 .lpa 安装与桌面图标排序热更新。</p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CORE FEATURES ================= -->
+    <section class="section section-alt">
+      <div class="container">
+        <div class="sec-header center">
+          <div class="sec-eyebrow" data-i18n="features.eyebrow">CORE ARCHITECTURE</div>
+          <h2 class="sec-title" data-i18n="features.title">为什么 LarpPhone 如此轻快且稳定？</h2>
+          <p class="sec-sub" data-i18n="features.sub">从零为游戏内嵌场景设计的单二进制架构，拒绝外置浏览器弹窗与高内存 Electron 臃肿依赖。</p>
+        </div>
+
+        <div class="features-grid">
+          <div class="feature-card">
+            <div class="feat-icon">🌐</div>
+            <h3 data-i18n="features.f1Title">Web-First 零负担应用模型</h3>
+            <p data-i18n="features.f1Desc"></p>
+          </div>
+          <div class="feature-card">
+            <div class="feat-icon">🎵</div>
+            <h3 data-i18n="features.f2Title">内置 Vice Radio 与自适应响度</h3>
+            <p data-i18n="features.f2Desc"></p>
+          </div>
+          <div class="feature-card">
+            <div class="feat-icon">⚡</div>
+            <h3 data-i18n="features.f3Title">双 Named Pipe 物理隔离</h3>
+            <p data-i18n="features.f3Desc"></p>
+          </div>
+          <div class="feature-card">
+            <div class="feat-icon">📦</div>
+            <h3 data-i18n="features.f4Title">数据 100% 自闭环便携</h3>
+            <p data-i18n="features.f4Desc"></p>
+          </div>
+          <div class="feature-card">
+            <div class="feat-icon">🎮</div>
+            <h3 data-i18n="features.f5Title">原生手柄 + PC 键鼠双端对齐</h3>
+            <p data-i18n="features.f5Desc"></p>
+          </div>
+          <div class="feature-card">
+            <div class="feat-icon">🛡️</div>
+            <h3 data-i18n="features.f6Title">Windows Job Object 干净托管</h3>
+            <p data-i18n="features.f6Desc"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= VISUAL STEP-BY-STEP TUTORIAL ================= -->
+    <section class="section" id="tutorial">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-eyebrow" data-i18n="tutorial.eyebrow">STEP-BY-STEP GUIDE</div>
+          <h2 class="sec-title" data-i18n="tutorial.title">3 分钟上手：图文安装与使用教程</h2>
+          <p class="sec-sub" data-i18n="tutorial.sub">无需编译代码，无需折腾环境变量。下载便携整合包解压即可开玩。</p>
+        </div>
+
+        <div class="tutorial-list">
+          <!-- Step 1 -->
+          <div class="tut-step">
+            <div class="tut-text">
+              <div class="step-num" data-i18n="tutorial.s1Badge">STEP 01 · 获取整合包</div>
+              <h3 data-i18n="tutorial.s1Title">下载并解压便携绿色整合包</h3>
+              <p data-i18n="tutorial.s1Desc"></p>
+              <ul class="tut-bullets">
+                <li data-i18n="tutorial.s1B1"></li>
+                <li data-i18n="tutorial.s1B2"></li>
+                <li data-i18n="tutorial.s1B3"></li>
+              </ul>
+              <div class="tut-note" data-i18n="tutorial.s1Note"></div>
+            </div>
+            <div class="tut-visual" style="padding:20px;cursor:default">
+              <div class="code-panel" style="margin-bottom:14px">
+                <div class="code-head"><span>larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2/</span></div>
+                <pre>├── Launcher.exe               # Leonida WebView2 Launcher (Double-click!)
+├── larp-phone-manager.cmd     # Built-in Manager shortcut
+├── bin/
+│   ├── larp.exe               # Official larp + larp-patch
+│   ├── larp-phone.exe         # Single-binary Phone OS &amp; WebApp Host
+│   └── SDL3.dll / D3D12 / dlss / fsr / shader-replace
+└── larp-phone/                # Portable user data (preserved on upgrade!)
+    ├── larp-phone.json
+    ├── apps/                  # Installed .lpa apps &amp; self-contained data/
+    └── profiles/</pre>
+              </div>
+              <a class="btn btn-primary" style="width:100%" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="hero.ctaDownload">⬇ 下载绿色整合包</a>
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="tut-step">
+            <div class="tut-text">
+              <div class="step-num" data-i18n="tutorial.s2Badge">STEP 02 · 启动配置</div>
+              <h3 data-i18n="tutorial.s2Title">双击 Launcher.exe，选择游戏目录与预设</h3>
+              <p data-i18n="tutorial.s2Desc"></p>
+              <ul class="tut-bullets">
+                <li data-i18n="tutorial.s2B1"></li>
+                <li data-i18n="tutorial.s2B2"></li>
+                <li data-i18n="tutorial.s2B3"></li>
+              </ul>
+              <div class="tut-note warn" data-i18n="tutorial.s2Note"></div>
+            </div>
+            <div class="tut-visual" data-zoomable>
+              <img src="assets/images/ui-launcher.webp" alt="Launcher.exe Configuration Screenshot" loading="lazy">
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="tut-step">
+            <div class="tut-text">
+              <div class="step-num" data-i18n="tutorial.s3Badge">STEP 03 · 装应用与配胶囊</div>
+              <h3 data-i18n="tutorial.s3Title">在内置管理窗一键安装 .lpa 应用与音乐</h3>
+              <p data-i18n="tutorial.s3Desc"></p>
+              <ul class="tut-bullets">
+                <li data-i18n="tutorial.s3B1"></li>
+                <li data-i18n="tutorial.s3B2"></li>
+                <li data-i18n="tutorial.s3B3"></li>
+              </ul>
+              <div class="tut-note" data-i18n="tutorial.s3Note"></div>
+            </div>
+            <div class="tut-visual" data-zoomable>
+              <img src="assets/images/ui-manager-installed.webp" alt="Manager Installed Apps & Reorder" loading="lazy">
+            </div>
+          </div>
+
+          <!-- Step 4 -->
+          <div class="tut-step">
+            <div class="tut-text">
+              <div class="step-num" data-i18n="tutorial.s4Badge">STEP 04 · 游戏内畅玩</div>
+              <h3 data-i18n="tutorial.s4Title">游戏内掏出手机，一键切入 LarpPhone</h3>
+              <p data-i18n="tutorial.s4Desc"></p>
+              <ul class="tut-bullets">
+                <li data-i18n="tutorial.s4B1"></li>
+                <li data-i18n="tutorial.s4B2"></li>
+                <li data-i18n="tutorial.s4B3"></li>
+              </ul>
+              <div class="tut-note" data-i18n="tutorial.s4Note"></div>
+            </div>
+            <div class="tut-visual tut-visual-duo">
+              <img src="assets/images/game-car-drama.webp" alt="In-game phone usage" data-zoomable loading="lazy">
+              <img src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone Desktop" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CONTROLS ================= -->
+    <section class="section section-alt" id="controls">
+      <div class="container">
+        <div class="controls-toolbar">
+          <div class="sec-header" style="margin-bottom:0">
+            <div class="sec-eyebrow" data-i18n="controls.eyebrow">1:1 DUAL-MODE INPUT</div>
+            <h2 class="sec-title" data-i18n="controls.title">操控速查：原生手柄与 PC 键鼠双端对齐</h2>
+            <p class="sec-sub" data-i18n="controls.sub"></p>
+          </div>
+          <div class="mode-toggle" role="group" aria-label="Control mode filter">
+            <button type="button" class="mode-btn active" data-ctrl-mode="both" data-i18n="controls.modeBoth">双端对比</button>
+            <button type="button" class="mode-btn" data-ctrl-mode="gamepad" data-i18n="controls.modeGamepad">🎮 Xbox / 手柄</button>
+            <button type="button" class="mode-btn" data-ctrl-mode="kbm" data-i18n="controls.modeKbm">⌨️ PC 键鼠</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="ctrl-table">
+            <thead>
+              <tr>
+                <th data-i18n="controls.thAction">操作功能</th>
+                <th class="col-gp" data-i18n="controls.thGamepad">手柄按键 (XInput)</th>
+                <th class="col-kb" data-i18n="controls.thKbm">PC 键盘 / 鼠标</th>
+                <th data-i18n="controls.thTarget">路由去向</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td data-i18n="controls.r1Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r1Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r1Kb"></td>
+                <td data-i18n="controls.r1To"></td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-i18n="controls.r2Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r2Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r2Kb"></td>
+                <td data-i18n="controls.r2To"></td>
+              </tr>
+              <tr>
+                <td data-i18n="controls.r3Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r3Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r3Kb"></td>
+                <td data-i18n="controls.r3To"></td>
+              </tr>
+              <tr>
+                <td data-i18n="controls.r4Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r4Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r4Kb"></td>
+                <td data-i18n="controls.r4To"></td>
+              </tr>
+              <tr>
+                <td data-i18n="controls.r5Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r5Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r5Kb"></td>
+                <td data-i18n="controls.r5To"></td>
+              </tr>
+              <tr>
+                <td data-i18n="controls.r6Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r6Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r6Kb"></td>
+                <td data-i18n="controls.r6To"></td>
+              </tr>
+              <tr>
+                <td data-i18n="controls.r7Act"></td>
+                <td class="col-gp" data-i18n-html="controls.r7Gp"></td>
+                <td class="col-kb" data-i18n-html="controls.r7Kb"></td>
+                <td data-i18n="controls.r7To"></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="passthrough-banner" data-i18n-html="controls.passthrough"></div>
+      </div>
+    </section>
+
+    <!-- ================= APP STORE SHOWCASE ================= -->
+    <section class="section" id="apps">
+      <div class="container">
+        <div class="controls-toolbar">
+          <div class="sec-header" style="margin-bottom:0">
+            <div class="sec-eyebrow" data-i18n="apps.eyebrow">OFFICIAL .LPA CATALOG</div>
+            <h2 class="sec-title" data-i18n="apps.title">官方应用商店：开箱即用的 .lpa 应用生态</h2>
+            <p class="sec-sub" data-i18n="apps.sub"></p>
+          </div>
+          <a class="btn btn-secondary" href="https://github.com/bramblex/larp-phone-apps" target="_blank" rel="noopener" data-i18n="apps.openCatalog">浏览完整应用商店仓库 ↗</a>
+        </div>
+
+        <div class="apps-grid">
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/hongguo.png" alt="Hongguo"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a1Name">红果短剧</h3>
+                  <span class="badge-rt webapp">WebApp</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a1Sub">竖屏追剧 · v0.2.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a1Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">9.27 MB</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/hongguo.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/hghub.png" alt="HGhub"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a2Name">黄果短剧</h3>
+                  <span class="badge-rt webapp">WebApp</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a2Sub">多源聚合短剧 · v0.2.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a2Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">5.33 MB</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/hghub.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/gba-emu.png" alt="GBA Emulator"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a3Name">GBA 掌机</h3>
+                  <span class="badge-rt native">Native</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a3Sub">便携模拟器 · v1.0.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a3Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">426.3 KB</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/gba-emu.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/x-phone.png" alt="X"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a4Name">X (Twitter)</h3>
+                  <span class="badge-rt webapp">WebApp</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a4Sub">刷推 / 看视频 · v0.2.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a4Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">4.9 KB · 0 .exe</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/x-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/tiktok-phone.png" alt="TikTok"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a5Name">TikTok</h3>
+                  <span class="badge-rt webapp">WebApp</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a5Sub">竖屏短视频 · v0.2.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a5Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">4.8 KB · 0 .exe</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/tiktok-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+
+          <article class="app-card">
+            <div class="app-top">
+              <div class="app-icon"><img src="assets/icons/bili-live.png" alt="Bilibili Live"></div>
+              <div>
+                <div class="app-title-row">
+                  <h3 data-i18n="apps.a6Name">优酱直播</h3>
+                  <span class="badge-rt webapp">WebApp</span>
+                </div>
+                <div class="app-meta-line" data-i18n="apps.a6Sub">B 站竖屏直播 · v0.2.0</div>
+              </div>
+            </div>
+            <p class="app-desc" data-i18n="apps.a6Desc"></p>
+            <div class="app-footer">
+              <span class="app-size">38.2 KB · 0 .exe</span>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/bili-live.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DEVELOPERS & ARCHITECTURE ================= -->
+    <section class="section section-alt" id="develop">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-eyebrow" data-i18n="dev.eyebrow">BUILD YOUR OWN APP</div>
+          <h2 class="sec-title" data-i18n="dev.title">开发者与 AI 适配指南：5 分钟制作 .lpa 应用</h2>
+          <p class="sec-sub" data-i18n="dev.sub"></p>
+        </div>
+
+        <div class="arch-diagram">
+          <div class="arch-node">
+            <h4 data-i18n="dev.n1Title">1. WebApp / Native 应用</h4>
+            <p data-i18n="dev.n1Desc"></p>
+            <code>http://&lt;id&gt;.larpphone.local/</code>
+          </div>
+          <div class="arch-node">
+            <h4 data-i18n="dev.n2Title">2. 双 Named Pipe</h4>
+            <p data-i18n="dev.n2Desc"></p>
+            <code>LarpPhoneCtrl + Frame</code>
+          </div>
+          <div class="arch-node">
+            <h4 data-i18n="dev.n3Title">3. LarpPhone 宿主</h4>
+            <p data-i18n="dev.n3Desc"></p>
+            <code>larp-phone.exe</code>
+          </div>
+          <div class="arch-node">
+            <h4 data-i18n="dev.n4Title">4. larp.exe 原生管线</h4>
+            <p data-i18n="dev.n4Desc"></p>
+            <code>StreamFB + LPHD Overlay</code>
+          </div>
+        </div>
+
+        <div class="dev-tabs">
+          <button type="button" class="pill-tab active" data-dev-track="track1" data-i18n="dev.t1Tab">轨道 1：远程网站 (~5 KB)</button>
+          <button type="button" class="pill-tab" data-dev-track="track2" data-i18n="dev.t2Tab">轨道 2：静态 H5 应用</button>
+          <button type="button" class="pill-tab" data-dev-track="track3" data-i18n="dev.t3Tab">轨道 3：托管本地后端</button>
+          <button type="button" class="pill-tab" data-dev-track="track4" data-i18n="dev.t4Tab">轨道 4：原生模拟器</button>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-head">
+            <span id="dev-code-filename">x-phone/app.json</span>
+            <button type="button" class="copy-btn" id="dev-copy-btn" data-i18n="dev.copy">复制代码</button>
+          </div>
+          <pre id="dev-code-content"></pre>
+        </div>
+
+        <div class="skill-callout">
+          <div style="max-width:740px">
+            <h3 style="font-size:18px;margin-bottom:6px" data-i18n="dev.skillTitle">🤖 内置 AI Agent Skill + 零游戏实机验证工具</h3>
+            <p style="font-size:14px;color:var(--text-soft)" data-i18n="dev.skillDesc"></p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/bramblex/larp-phone/tree/main/.agents/skills/larp-phone-app-adapter" target="_blank" rel="noopener" data-i18n="dev.skillBtn">查看架构文档与 Skill ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FAQ ================= -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="sec-header center">
+          <div class="sec-eyebrow" data-i18n="faq.eyebrow">FAQ & TROUBLESHOOTING</div>
+          <h2 class="sec-title" data-i18n="faq.title">常见问题与排障速查</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary data-i18n="faq.q1"></summary>
+            <div class="faq-body" data-i18n="faq.a1"></div>
+          </details>
+          <details class="faq-item" open>
+            <summary data-i18n="faq.q2"></summary>
+            <div class="faq-body" data-i18n="faq.a2"></div>
+          </details>
+          <details class="faq-item">
+            <summary data-i18n="faq.q3"></summary>
+            <div class="faq-body" data-i18n="faq.a3"></div>
+          </details>
+          <details class="faq-item">
+            <summary data-i18n="faq.q4"></summary>
+            <div class="faq-body" data-i18n="faq.a4"></div>
+          </details>
+          <details class="faq-item">
+            <summary data-i18n="faq.q5"></summary>
+            <div class="faq-body" data-i18n="faq.a5"></div>
+          </details>
+          <details class="faq-item">
+            <summary data-i18n="faq.q6"></summary>
+            <div class="faq-body" data-i18n="faq.a6"></div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= FOOTER ================= -->
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-inner">
+        <div>
+          <a class="brand" href="#top">
+            <img class="brand-mark" src="favicon.svg" alt="LarpPhone">
+            <span class="brand-name">LARPPHONE</span>
+          </a>
+          <p style="font-size:13px;color:var(--muted);margin-top:6px" data-i18n="footer.tagline"></p>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/bramblex/larp-phone" target="_blank" rel="noopener" data-i18n="footer.repo">宿主仓库</a>
+          <a href="https://github.com/bramblex/larp-phone-apps" target="_blank" rel="noopener" data-i18n="footer.store">应用商店</a>
+          <a href="https://github.com/bramblex/larp-phone/releases" target="_blank" rel="noopener" data-i18n="footer.releases">版本下载</a>
+          <a href="https://github.com/bramblex/larp-phone/blob/main/docs/larp-phone-app-architecture.md" target="_blank" rel="noopener" data-i18n="footer.arch">架构规范</a>
+          <a href="https://larpcity.xyz" target="_blank" rel="noopener" data-i18n="footer.upstream">上游 larpcity.xyz</a>
+        </div>
+        <div class="footer-copy" data-i18n="footer.copy"></div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ================= LIGHTBOX ================= -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close">×</button>
+    <img id="lightbox-img" src="" alt="">
+    <div class="lightbox-caption" id="lightbox-caption"></div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
