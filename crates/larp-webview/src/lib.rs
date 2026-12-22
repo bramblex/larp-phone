@@ -779,3 +779,61 @@ pub fn run_os_webview_host(
         }
     });
 }
+
+/// Opens the native Windows folder picker dialog (zero console window).
+pub fn pick_folder_dialog(title: &str, initial_dir: Option<&Path>) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+        IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::core::{HSTRING, PWSTR};
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = hr.is_ok();
+    let res = unsafe {
+        let dialog: Option<IFileOpenDialog> =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok();
+        if let Some(dialog) = dialog {
+            if let Ok(mut opts) = dialog.GetOptions() {
+                opts |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+                let _ = dialog.SetOptions(opts);
+            }
+            let title_h = HSTRING::from(title);
+            let _ = dialog.SetTitle(&title_h);
+            if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+                let dir_h = HSTRING::from(dir.as_os_str());
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&dir_h, None) {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+            let owner = GetForegroundWindow();
+            if dialog.Show(Some(owner)).is_ok() {
+                if let Ok(item) = dialog.GetResult() {
+                    if let Ok(pwstr) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                        let pwstr: PWSTR = pwstr;
+                        let out = pwstr.to_string().ok().map(PathBuf::from);
+                        CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+                        out
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if should_uninit {
+        unsafe { CoUninitialize() };
+    }
+    res
+}

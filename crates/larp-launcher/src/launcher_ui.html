@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Grand Theft Auto VI · LarpPhone Launcher</title>
+<style>
+  :root {
+    --bg: #0c0a14;
+    --card: rgba(20, 17, 32, 0.90);
+    --card-border: rgba(255, 255, 255, 0.10);
+    --pink: #ff2e93;
+    --amber: #ffb84d;
+    --cyan: #22d3ee;
+    --green: #4ade80;
+    --text: #f8fafc;
+    --muted: #98a2bc;
+    --font-display: 'Arial Black', 'Impact', 'Microsoft YaHei UI', sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background:
+      radial-gradient(640px 320px at 8% -4%, rgba(255, 46, 147, 0.24), transparent 62%),
+      radial-gradient(560px 320px at 94% 8%, rgba(34, 211, 238, 0.16), transparent 60%),
+      radial-gradient(520px 280px at 50% 104%, rgba(255, 184, 77, 0.14), transparent 68%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  }
+  .shell {
+    height: 100%;
+    padding: 22px 26px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand-title {
+    font-family: var(--font-display);
+    font-size: 23px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    background: linear-gradient(95deg, #ffffff 0%, #ffb84d 52%, #ff2e93 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .brand-sub {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .countdown-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-radius: 12px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #b7ffdf;
+    background: rgba(74, 222, 128, 0.12);
+    border: 1px solid rgba(74, 222, 128, 0.36);
+  }
+  .countdown-bar.show { display: flex; }
+  .countdown-bar .cd-hint { color: rgba(248, 250, 252, 0.72); font-weight: 600; }
+  .ver-pill {
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #dffbff;
+    background: rgba(0, 229, 255, 0.12);
+    border: 1px solid rgba(0, 229, 255, 0.35);
+    white-space: nowrap;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    padding: 15px 18px;
+    backdrop-filter: blur(12px);
+  }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .sec-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: rgba(246, 244, 255, 0.84);
+    text-transform: uppercase;
+  }
+  .status-badge {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .status-badge.ok {
+    color: #b7ffdf;
+    background: rgba(56, 229, 157, 0.14);
+    border: 1px solid rgba(56, 229, 157, 0.38);
+  }
+  .status-badge.warn {
+    color: #ffe3b0;
+    background: rgba(255, 184, 77, 0.15);
+    border: 1px solid rgba(255, 184, 77, 0.42);
+  }
+
+  .dir-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .dir-box {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: rgba(8, 7, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 13px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: text;
+  }
+  .dir-box.empty { color: var(--muted); font-style: italic; }
+
+  .presets {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .preset-card {
+    position: relative;
+    text-align: left;
+    padding: 15px 16px;
+    border-radius: 14px;
+    background: rgba(12, 10, 22, 0.78);
+    border: 1.5px solid rgba(255, 255, 255, 0.09);
+    color: var(--text);
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  }
+  .preset-card:hover {
+    border-color: rgba(255, 255, 255, 0.25);
+    background: rgba(24, 20, 42, 0.9);
+  }
+  .preset-card.active {
+    border-color: var(--pink);
+    background: linear-gradient(140deg, rgba(255, 46, 147, 0.18), rgba(255, 184, 77, 0.09));
+    box-shadow: 0 0 0 1px rgba(255, 46, 147, 0.35), 0 10px 26px rgba(255, 46, 147, 0.16);
+  }
+  .preset-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .preset-name {
+    font-size: 17px;
+    font-weight: 800;
+  }
+  .preset-tag {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(56, 229, 157, 0.16);
+    color: #a6ffd8;
+    border: 1px solid rgba(56, 229, 157, 0.35);
+  }
+  .preset-tag.x {
+    background: rgba(0, 229, 255, 0.14);
+    color: #c2f8ff;
+    border-color: rgba(0, 229, 255, 0.35);
+  }
+  .preset-desc {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .toggles {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+  .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: rgba(246, 244, 255, 0.85);
+    cursor: pointer;
+  }
+  .chk input {
+    width: 15px; height: 15px;
+    accent-color: var(--pink);
+    cursor: pointer;
+  }
+
+  .actions {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .btn {
+    border: none;
+    border-radius: 12px;
+    font-family: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.1s ease, filter 0.15s ease, opacity 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .btn:active { transform: scale(0.985); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    width: 100%;
+    height: 52px;
+    font-size: 16.5px;
+    letter-spacing: 0.04em;
+    color: #fff;
+    background: linear-gradient(95deg, #ff2e93 0%, #ff6b52 55%, #ffb84d 100%);
+    box-shadow: 0 10px 28px rgba(255, 46, 147, 0.32);
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn-sub-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .btn-sec {
+    height: 42px;
+    padding: 0 14px;
+    font-size: 13.5px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+  }
+  .btn-sec:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .btn-pick {
+    height: 38px;
+    padding: 0 15px;
+    font-size: 13px;
+    color: #fff;
+    background: rgba(255, 46, 147, 0.22);
+    border: 1px solid rgba(255, 46, 147, 0.48);
+    flex-shrink: 0;
+  }
+  .btn-pick:hover { background: rgba(255, 46, 147, 0.34); }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%) translateY(16px);
+    padding: 9px 18px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(16, 14, 28, 0.96);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    max-width: 90%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toast.err { border-color: rgba(255, 72, 108, 0.72); color: #ffd4dc; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="hero">
+    <div>
+      <div class="brand-title">GRAND THEFT AUTO VI</div>
+      <div class="brand-sub">LarpPhone 启动器 · Leonida 原生 WebView2</div>
+    </div>
+    <div class="ver-pill" id="ver-pill">正在加载...</div>
+  </header>
+
+  <div class="countdown-bar" id="countdown-bar">
+    <span id="countdown-text">3 秒后自动按上次预设启动</span>
+    <span class="cd-hint">点击窗口任意位置取消倒计时</span>
+  </div>
+
+  <section class="card">
+    <div class="sec-head">
+      <div class="sec-title">游戏本体目录 (game_scarlett_master.exe)</div>
+      <div class="status-badge warn" id="game-badge">未配置</div>
+    </div>
+    <div class="dir-row">
+      <div class="dir-box empty" id="game-dir">点击右侧按钮选择 GTA VI 游戏本体文件夹</div>
+      <button class="btn btn-pick" id="btn-pick-dir">选择游戏目录</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="sec-head">
+      <div class="sec-title">主机运行预设</div>
+      <div class="status-badge ok" id="running-badge" style="display:none">游戏运行中</div>
+    </div>
+    <div class="presets">
+      <button class="preset-card active" id="preset-s" data-preset="series-s">
+        <div class="preset-top">
+          <span class="preset-name">Xbox Series S</span>
+          <span class="preset-tag">推荐</span>
+        </div>
+        <div class="preset-desc">显存占用更低，启动更稳，适合大多数 PC 配置。</div>
+      </button>
+      <button class="preset-card" id="preset-x" data-preset="series-x">
+        <div class="preset-top">
+          <span class="preset-name">Xbox Series X</span>
+          <span class="preset-tag x">高规格</span>
+        </div>
+        <div class="preset-desc">更高主机目标规格，适合大显存显卡尝试。</div>
+      </button>
+    </div>
+    <div class="toggles">
+      <label class="chk">
+        <input type="checkbox" id="chk-skip-intro" checked />
+        <span>跳过开场直达主菜单 (-skipToIIS)</span>
+      </label>
+      <label class="chk">
+        <input type="checkbox" id="chk-phone" checked />
+        <span>随游戏自动启动 LarpPhone</span>
+      </label>
+    </div>
+  </section>
+
+  <section class="actions">
+    <button class="btn btn-primary" id="btn-launch" disabled>▶ 启动游戏</button>
+    <div class="btn-sub-row">
+      <button class="btn btn-sec" id="btn-manager">📱 LarpPhone 管理窗口</button>
+      <button class="btn btn-sec" id="btn-shortcut">🖥️ 创建桌面图标</button>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let state = {
+    build_label: '',
+    game_dir: '',
+    game_dir_valid: false,
+    last_preset: 'series-s',
+    skip_intro: true,
+    enable_phone: true,
+    shortcut_status: 'missing',
+    larp_running: false,
+    has_phone_exe: true,
+  };
+  let toastTimer = null;
+  let countdownSec = 3;
+  let countdownActive = false;
+  let countdownStartedOnce = false;
+  let countdownInterval = null;
+  let launching = false;
+
+  function post(obj) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(obj));
+    }
+  }
+
+  function cancelCountdown() {
+    if (!countdownActive) return;
+    countdownActive = false;
+    if (countdownInterval) {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+    }
+    render();
+  }
+
+  function triggerLaunch() {
+    if (launching || !state.game_dir_valid || state.larp_running) return;
+    cancelCountdown();
+    launching = true;
+    $('btn-launch').disabled = true;
+    $('btn-launch').textContent = '正在启动游戏...';
+    post({
+      type: 'launch',
+      last_preset: state.last_preset,
+      skip_intro: state.skip_intro,
+      enable_phone: state.enable_phone,
+    });
+  }
+
+  function maybeStartCountdown() {
+    if (countdownStartedOnce) return;
+    if (!state.game_dir_valid || state.larp_running) return;
+    countdownStartedOnce = true;
+    countdownSec = 3;
+    countdownActive = true;
+    render();
+    countdownInterval = setInterval(() => {
+      if (!countdownActive) {
+        clearInterval(countdownInterval);
+        countdownInterval = null;
+        return;
+      }
+      countdownSec -= 1;
+      if (countdownSec <= 0) {
+        clearInterval(countdownInterval);
+        countdownInterval = null;
+        triggerLaunch();
+      } else {
+        render();
+      }
+    }, 1000);
+  }
+
+  // Click anywhere (pointerdown) cancels auto-launch countdown; mouse move does NOT cancel it.
+  window.addEventListener('pointerdown', (e) => {
+    if (countdownActive && e.target !== $('btn-launch')) {
+      cancelCountdown();
+    }
+  }, true);
+  window.addEventListener('keydown', () => {
+    if (countdownActive) cancelCountdown();
+  }, true);
+
+  function showToast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.toggle('err', Boolean(isErr));
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  function render() {
+    $('ver-pill').textContent = state.build_label || 'LarpPhone Launcher';
+
+    const dirEl = $('game-dir');
+    if (state.game_dir) {
+      dirEl.textContent = state.game_dir;
+      dirEl.classList.remove('empty');
+    } else {
+      dirEl.textContent = '点击右侧按钮选择 GTA VI 游戏本体文件夹';
+      dirEl.classList.add('empty');
+    }
+
+    const badge = $('game-badge');
+    if (state.game_dir_valid) {
+      badge.textContent = '✓ 已就绪';
+      badge.className = 'status-badge ok';
+    } else {
+      badge.textContent = state.game_dir ? '未检测到主程序' : '未配置';
+      badge.className = 'status-badge warn';
+    }
+
+    const isX = state.last_preset === 'series-x';
+    $('preset-s').classList.toggle('active', !isX);
+    $('preset-x').classList.toggle('active', isX);
+    $('chk-skip-intro').checked = Boolean(state.skip_intro);
+    $('chk-phone').checked = Boolean(state.enable_phone);
+
+    const runBadge = $('running-badge');
+    runBadge.style.display = state.larp_running ? 'inline-block' : 'none';
+
+    const cdBar = $('countdown-bar');
+    if (countdownActive && state.game_dir_valid && !state.larp_running) {
+      cdBar.classList.add('show');
+      $('countdown-text').textContent = `${countdownSec} 秒后自动按上次预设启动（${isX ? 'Xbox Series X' : 'Xbox Series S'}）`;
+    } else {
+      cdBar.classList.remove('show');
+    }
+
+    const launchBtn = $('btn-launch');
+    const presetLabel = isX ? 'Xbox Series X' : 'Xbox Series S';
+    if (launching) {
+      launchBtn.disabled = true;
+      launchBtn.textContent = '正在启动游戏...';
+    } else if (state.larp_running) {
+      launchBtn.disabled = true;
+      launchBtn.textContent = '游戏正在运行中';
+    } else if (!state.game_dir_valid) {
+      launchBtn.disabled = true;
+      launchBtn.textContent = '请先选择 GTA VI 游戏目录';
+    } else if (countdownActive) {
+      launchBtn.disabled = false;
+      launchBtn.textContent = `▶ 继续上次启动（${countdownSec}s · ${presetLabel}）`;
+    } else {
+      launchBtn.disabled = false;
+      launchBtn.textContent = `▶ 启动游戏（${presetLabel}）`;
+    }
+
+    $('btn-manager').disabled = !state.has_phone_exe;
+
+    const scBtn = $('btn-shortcut');
+    if (state.shortcut_status === 'matches') {
+      scBtn.textContent = '✓ 桌面图标已创建（点击重建）';
+    } else if (state.shortcut_status === 'elsewhere') {
+      scBtn.textContent = '🖥️ 更新桌面图标指向当前目录';
+    } else {
+      scBtn.textContent = '🖥️ 一键创建桌面图标';
+    }
+  }
+
+  function persistState() {
+    post({
+      type: 'save_prefs',
+      last_preset: state.last_preset,
+      skip_intro: state.skip_intro,
+      enable_phone: state.enable_phone,
+    });
+  }
+
+  $('preset-s').addEventListener('click', () => {
+    state.last_preset = 'series-s';
+    render();
+    persistState();
+  });
+  $('preset-x').addEventListener('click', () => {
+    state.last_preset = 'series-x';
+    render();
+    persistState();
+  });
+  $('chk-skip-intro').addEventListener('change', (e) => {
+    state.skip_intro = Boolean(e.target.checked);
+    persistState();
+  });
+  $('chk-phone').addEventListener('change', (e) => {
+    state.enable_phone = Boolean(e.target.checked);
+    persistState();
+  });
+  $('btn-pick-dir').addEventListener('click', () => post({ type: 'pick_game_dir' }));
+  $('btn-shortcut').addEventListener('click', () => post({ type: 'create_shortcut' }));
+  $('btn-manager').addEventListener('click', () => post({ type: 'open_manager' }));
+  $('btn-launch').addEventListener('click', () => triggerLaunch());
+
+  window.__launcherDispatch = function(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'state' && msg.data) {
+      launching = false;
+      state = Object.assign(state, msg.data);
+      render();
+      maybeStartCountdown();
+    } else if (msg.type === 'toast') {
+      if (msg.error) launching = false;
+      render();
+      showToast(msg.text || '', Boolean(msg.error));
+    }
+  };
+
+  post({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

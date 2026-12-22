@@ -202,7 +202,10 @@
     <div class="grid2">
       <div>
         <label>音乐文件夹路径</label>
-        <input type="text" id="cfg-music-folder" placeholder="例如 E:\Music">
+        <div class="row">
+          <input type="text" id="cfg-music-folder" style="flex:1" placeholder="例如 E:\Music">
+          <button onclick="pickMusicFolder()">浏览...</button>
+        </div>
       </div>
       <div class="row" style="align-items:flex-end">
         <div style="flex:1">
@@ -321,6 +324,17 @@
       <span>📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
       <button onclick="apiPost('/api/apps/rescan').then(refreshAll)">重新扫描 apps/</button>
     </h2>
+    <div class="row" style="margin-bottom:12px">
+      <div style="flex:1">
+        <label>应用安装位置（apps_dir，留空使用默认目录）</label>
+        <input type="text" id="cfg-apps-dir" placeholder="留空使用默认 larp-phone/apps 目录">
+      </div>
+      <div class="row" style="align-self:flex-end">
+        <button onclick="pickAppsDir()">选择位置...</button>
+        <button onclick="saveAppsDir(false)">保存</button>
+        <button onclick="saveAppsDir(true)">恢复默认</button>
+      </div>
+    </div>
     <div id="app-list" class="app-list-col"></div>
   </div>
 </div>
@@ -371,6 +385,8 @@ async function refreshAll() {
   document.getElementById('cfg-music-mode').value = cfg.music?.mode || 'shuffle';
   document.getElementById('cfg-music-vol').value = cfg.music?.volume ?? 25;
   document.getElementById('cfg-registry-url').value = cfg.registry_url || '';
+  document.getElementById('cfg-apps-dir').value = cfg.apps_dir || '';
+  document.getElementById('cfg-apps-dir').placeholder = appsResp.apps_dir || '默认 apps/ 目录';
   document.getElementById('theme-select').value = cfg.theme || 'sunset';
   if (!window.__overlayDirty) {
     loadOverlayForm(cfg.overlay || {});
@@ -407,6 +423,36 @@ document.getElementById('theme-select').addEventListener('change', async (e) => 
   const res = await apiPost('/api/config', currentConfig);
   if (res.ok) toast('手机壁纸已切换并实时生效');
 });
+
+async function pickMusicFolder() {
+  const cur = document.getElementById('cfg-music-folder').value.trim();
+  const r = await apiPost('/api/system/pick-folder', { title: '选择本地音乐文件夹', initial_dir: cur });
+  if (r.ok && r.path) {
+    document.getElementById('cfg-music-folder').value = r.path;
+    await saveMusicConfig();
+  }
+}
+
+async function pickAppsDir() {
+  const cur = document.getElementById('cfg-apps-dir').value.trim();
+  const r = await apiPost('/api/system/pick-folder', { title: '选择 LarpPhone 应用安装目录', initial_dir: cur });
+  if (r.ok && r.path) {
+    document.getElementById('cfg-apps-dir').value = r.path;
+    await saveAppsDir(false);
+  }
+}
+
+async function saveAppsDir(resetDefault) {
+  if (!currentConfig) return;
+  const next = JSON.parse(JSON.stringify(currentConfig));
+  next.apps_dir = resetDefault ? '' : document.getElementById('cfg-apps-dir').value.trim();
+  const r = await apiPost('/api/config', next);
+  if (r.ok) {
+    toast(resetDefault ? '已恢复默认应用安装位置' : '已保存应用安装位置');
+    await apiPost('/api/apps/rescan');
+    setTimeout(refreshAll, 260);
+  }
+}
 
 async function saveMusicConfig() {
   if (!currentConfig) return;

@@ -1439,8 +1439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-launcher"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tao",
+ "windows 0.62.2",
+ "wry",
+]
+
+[[package]]
 name = "larp-phone"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "axum",
  "encoding_rs",
@@ -1460,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "larp-phone-protocol"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1469,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "larp-webview"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "larp-phone-protocol",
  "serde",

@@ -1,6 +1,6 @@
 [package]
 name = "larp-webview"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 edition = "2024"
 description = "Unified hidden system WebView2 streaming kernel, PAC VirtualHost router, backend supervisor, and window.larpPhoneApp SDK for LarpPhone"
 license = "GPL-3.0-only"
@@ -15,9 +15,12 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 wry = "0.57"

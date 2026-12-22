@@ -52,6 +52,7 @@ pub fn build_router(shared: Arc<PhoneShared>) -> Router {
         .route("/api/phone/exit-app", post(api_phone_exit_app))
         .route("/api/phone/launch/{id}", post(api_phone_launch))
         .route("/api/overlay/notify", post(api_overlay_notify))
+        .route("/api/system/pick-folder", post(api_pick_folder))
         .with_state(shared)
 }
 
@@ -466,4 +467,39 @@ async fn api_overlay_notify(
         tag: req.tag,
     });
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct PickFolderReq {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    initial_dir: Option<String>,
+}
+
+async fn api_pick_folder(Json(req): Json<PickFolderReq>) -> impl IntoResponse {
+    let title = req
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "选择文件夹".to_string());
+    let initial = req
+        .initial_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let picked = tokio::task::spawn_blocking(move || {
+        larp_webview::pick_folder_dialog(&title, initial.as_deref())
+    })
+    .await
+    .ok()
+    .flatten();
+    match picked {
+        Some(p) => Json(serde_json::json!({
+            "ok": true,
+            "path": p.to_string_lossy(),
+        })),
+        None => Json(serde_json::json!({
+            "ok": false,
+            "cancelled": true,
+        })),
+    }
 }
