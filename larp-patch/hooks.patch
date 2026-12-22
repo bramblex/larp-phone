@@ -1,8 +1,8 @@
 diff --git a/crates/larp-core/src/lib.rs b/crates/larp-core/src/lib.rs
-index 0f20efe2..43731570 100644
+index f5da9008c..baa22ba59 100644
 --- a/crates/larp-core/src/lib.rs
 +++ b/crates/larp-core/src/lib.rs
-@@ -33,3 +33,65 @@ pub use policy::{PolicyError, ensure_outside_repo};
+@@ -30,3 +30,65 @@ pub use policy::{PolicyError, ensure_outside_repo};
  
  /// Native ultrawide output selected and verified by the runner before GPU startup.
  pub static NATIVE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
@@ -69,10 +69,10 @@ index 0f20efe2..43731570 100644
 +    preempt != 0 && now < preempt
 +}
 diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
-index 449fa06e..58e23eac 100644
+index 52b2634df..d552996b7 100644
 --- a/crates/larp-gpu/src/barriers.rs
 +++ b/crates/larp-gpu/src/barriers.rs
-@@ -125,12 +125,12 @@ const PURE_READ_ACCESSES: u32 =
+@@ -120,12 +120,12 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
  // to the display.
  pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
  pub(crate) const LAYOUT_COMMON: u32 = 0;
@@ -87,7 +87,7 @@ index 449fa06e..58e23eac 100644
  pub(crate) const LAYOUT_COPY_SOURCE: u32 = 7;
  pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
  const LAYOUT_RESOLVE_SOURCE: u32 = 9;
-@@ -237,9 +237,9 @@ pub(crate) struct Texture {
+@@ -214,9 +214,9 @@ pub(crate) struct Texture {
      pub(crate) sync: [u32; 2],
      pub(crate) access: [u32; 2],
      pub(crate) layout: [u32; 2],
@@ -98,8 +98,8 @@ index 449fa06e..58e23eac 100644
 +    pub(crate) flags: u32,
  }
  
- /// Both layouts allow shader reads, but only the direct one allows depth reads.
-@@ -1981,6 +1981,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
+ /// Every subresource of a texture, as a barrier's range.
+@@ -1557,6 +1557,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
              } else {
                  zero_textures(list, read);
              }
@@ -108,10 +108,10 @@ index 449fa06e..58e23eac 100644
              recorded(list, stats::SITE_TITLE);
          }
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 816e40f0..da76a8e2 100644
+index 53193cfb4..3aa123098 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -48,6 +48,7 @@ mod allocators;
+@@ -47,6 +47,7 @@ mod allocators;
  mod askwhy;
  mod texheap;
  mod barriers;
@@ -120,10 +120,10 @@ index 816e40f0..da76a8e2 100644
  mod pix;
  mod made;
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 90bc6928..b1f13918 100644
+index d7184ccf4..27f90179f 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
-@@ -341,6 +341,61 @@ const DEVICES: usize = PADS + 2;
+@@ -281,6 +281,61 @@ const DEVICES: usize = PADS + 2;
  const HISTORY: usize = 32;
  const POLL: Duration = Duration::from_millis(8);
  
@@ -185,7 +185,7 @@ index 90bc6928..b1f13918 100644
  /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
  /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
  const FALLBACK_BUTTONS: [(u8, u32); 14] = [
-@@ -1501,8 +1556,12 @@ impl State {
+@@ -1237,8 +1292,12 @@ impl State {
          if blocked {
              pads = pads.map(|p| p.map(|_| PadState::default()));
              keys.clear();
@@ -200,7 +200,7 @@ index 90bc6928..b1f13918 100644
          }
          if !keys.is_empty() {
              note_input(LastInput::KeyboardMouse);
-@@ -2260,7 +2319,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
+@@ -1958,7 +2017,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
  }
  extern "system" fn key_count(this: *const Reading) -> u32 {
      match &reading(this).value {
@@ -215,7 +215,7 @@ index 90bc6928..b1f13918 100644
          Value::Pad(_) => 0,
      }
  }
-@@ -2271,6 +2336,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -1969,6 +2034,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
      if out.is_null() {
          return 0;
      }
@@ -234,7 +234,7 @@ index 90bc6928..b1f13918 100644
      let n = keys.len().min(count as usize);
      // SAFETY: the title passes room for `count` keys.
      unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), out, n) };
-@@ -2279,8 +2356,12 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -1977,8 +2054,12 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
  extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bool {
      match &reading(this).value {
          Value::Pad(state) if !out.is_null() => {
@@ -248,7 +248,7 @@ index 90bc6928..b1f13918 100644
              true
          }
          _ => false,
-@@ -2965,3 +3046,122 @@ mod menu_share {
+@@ -2361,3 +2442,122 @@ mod menu_share {
          MENU_BUTTONS
      }
  }

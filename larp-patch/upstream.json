@@ -1,20 +1,20 @@
 {
-  "repo_url": "https://git.larpcity.xyz/larpcity/larp.git",
-  "ref": "6cc38b15bc01ded8bf01b2e89263c09b11865bce",
-  "commit": "6cc38b15bc01ded8bf01b2e89263c09b11865bce",
-  "commit_short": "6cc38b15",
-  "commit_date": "2026-12-21 17:32:50 +0000",
-  "describe": "v1.4-rc.1-448-g6cc38b15",
-  "hook_files": [
-    "crates/larp-core/src/lib.rs",
-    "crates/larp-gpu/src/lib.rs",
-    "crates/larp-gpu/src/barriers.rs",
-    "crates/larp-hle/src/modules/gameinput.rs"
-  ],
-  "added_files": [
-    {
-      "src": "phone_stream.rs",
-      "dst": "crates/larp-gpu/src/phone_stream.rs"
-    }
-  ]
+    "repo_url":  "https://git.larpcity.xyz/larpcity/larp.git",
+    "ref":  "v1.4-rc.2",
+    "commit":  "d659cb9a8f767c9dcc6a5c412fabce8f62fdfca8",
+    "commit_short":  "d659cb9a",
+    "commit_date":  "2026-12-16 20:26:20 +0000",
+    "describe":  "v1.4-rc.2",
+    "hook_files":  [
+                       "crates/larp-core/src/lib.rs",
+                       "crates/larp-gpu/src/lib.rs",
+                       "crates/larp-gpu/src/barriers.rs",
+                       "crates/larp-hle/src/modules/gameinput.rs"
+                   ],
+    "added_files":  [
+                        {
+                            "src":  "phone_stream.rs",
+                            "dst":  "crates/larp-gpu/src/phone_stream.rs"
+                        }
+                    ]
 }
