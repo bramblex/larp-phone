@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -21,6 +22,7 @@ use crate::protocol::{HubToPluginMessage, PluginToHubMessage};
 
 const WEBUI_HTML: &str = include_str!("webui.html");
 const MAX_LPP_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn build_router(shared: Arc<HubShared>) -> Router {
     Router::new()
@@ -375,6 +377,7 @@ async fn ws_upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<HubShared>>) 
 }
 
 async fn handle_plugin_socket(socket: WebSocket, shared: Arc<HubShared>) {
+    let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<HubToPluginMessage>();
 
@@ -427,6 +430,7 @@ async fn handle_plugin_socket(socket: WebSocket, shared: Arc<HubShared>) {
                         registered_id = Some(clean_id.clone());
                         let _ = shared.cmd_tx.send(HubCommand::PluginConnected {
                             app_id: clean_id,
+                            conn_id,
                             name,
                             subtitle,
                             accent,
@@ -452,6 +456,6 @@ async fn handle_plugin_socket(socket: WebSocket, shared: Arc<HubShared>) {
 
     writer_task.abort();
     if let Some(app_id) = registered_id {
-        let _ = shared.cmd_tx.send(HubCommand::PluginDisconnected { app_id });
+        let _ = shared.cmd_tx.send(HubCommand::PluginDisconnected { app_id, conn_id });
     }
 }
