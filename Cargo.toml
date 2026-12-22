@@ -1,25 +1,32 @@
+[workspace]
+members = [".", "crates/larp-phone-protocol", "crates/larp-webview"]
+resolver = "2"
+
 [package]
-name = "phone-hub"
-version = "0.1.0"
+name = "larp-phone"
+version = "0.2.0"
 edition = "2024"
-description = "Extensible in-game smartphone framework & video streaming hub for GTA VI (larp)"
+description = "LarpPhone — unified WebView2 in-game smartphone OS & LarpPhoneApp runtime for GTA VI (larp)"
 license = "GPL-3.0-only"
+
+[[bin]]
+name = "larp-phone"
+path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 encoding_rs = "0.8"
-fontdue = "0.9"
 futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+larp-phone-protocol = { path = "crates/larp-phone-protocol" }
+larp-webview = { path = "crates/larp-webview" }
 rand = "0.9"
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "isomp4", "vorbis", "wav", "aac"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "isomp4", "vorbis", "wav", "aac"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -30,6 +37,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3

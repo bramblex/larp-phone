@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=512, initial-scale=1.0, user-scalable=no">
+<title>LarpPhone OS</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 512px;
+    height: 1024px;
+    overflow: hidden;
+    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+    color: #f8fafc;
+    background: radial-gradient(circle at 20% 10%, #1d2d4e 0%, #0b1120 48%, #060913 100%);
+  }
+  body.overlay-mode {
+    background: #ff00ff !important;
+  }
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    padding: 22px 24px 18px;
+  }
+  .screen.active { display: flex; }
+
+  /* Status bar */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 36px;
+    padding: 0 6px;
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+  .clock {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #f8fafc;
+  }
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pill {
+    font-size: 13px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+  }
+  .pill.brand {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #93c5fd;
+  }
+
+  /* 3x4 App Grid */
+  .grid-wrap {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(4, 1fr);
+    gap: 14px;
+    padding: 4px 0 12px;
+  }
+  .tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 14px 8px 12px;
+    border-radius: 24px;
+    background: rgba(18, 28, 48, 0.72);
+    border: 2px solid rgba(148, 163, 184, 0.14);
+    transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+    overflow: hidden;
+  }
+  .tile.focused {
+    transform: scale(1.045);
+    background: rgba(30, 48, 82, 0.94);
+    border-color: var(--accent, #60a5fa);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.18), 0 10px 26px rgba(0, 0, 0, 0.55);
+  }
+  .icon-box {
+    width: 78px;
+    height: 78px;
+    border-radius: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(145deg, var(--accent, #3b82f6), rgba(15, 23, 42, 0.9));
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .icon-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .icon-glyph {
+    font-size: 34px;
+    font-weight: 800;
+    color: #fff;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  }
+  .tile-name {
+    font-size: 17px;
+    font-weight: 700;
+    color: #f8fafc;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+  }
+  .tile-sub {
+    font-size: 12px;
+    color: #94a3b8;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+    margin-top: -6px;
+  }
+  .live-dot {
+    position: absolute;
+    top: 11px;
+    left: 12px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px #22c55e;
+  }
+  .badge {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 8px rgba(239, 68, 68, 0.6);
+  }
+  .page-dots {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    min-height: 10px;
+  }
+  .page-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.3);
+  }
+  .page-dot.active {
+    width: 22px;
+    background: #60a5fa;
+  }
+
+  /* Mini Music Dock on Desktop */
+  .mini-music {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 20px;
+    background: rgba(15, 23, 42, 0.84);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    margin-bottom: 12px;
+    flex-shrink: 0;
+  }
+  .mini-disc {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #1ed760, #0d9488);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    flex-shrink: 0;
+  }
+  .mini-info { flex: 1; min-width: 0; }
+  .mini-title {
+    font-size: 16px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-lyric {
+    font-size: 13px;
+    color: #93c5fd;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-state {
+    font-size: 13px;
+    font-weight: 700;
+    color: #4ade80;
+    flex-shrink: 0;
+  }
+
+  /* Key Hint Footer */
+  .hint-bar {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    font-size: 14px;
+    font-weight: 600;
+    color: #cbd5e1;
+    letter-spacing: 0.2px;
+    flex-shrink: 0;
+  }
+
+  /* Music Screen */
+  .music-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 18px;
+    border-radius: 22px;
+    background: linear-gradient(135deg, rgba(30, 215, 96, 0.18), rgba(15, 23, 42, 0.88));
+    border: 1px solid rgba(30, 215, 96, 0.3);
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+  .music-art {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, #1ed760, #059669);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 34px;
+    flex-shrink: 0;
+  }
+  .music-meta { flex: 1; min-width: 0; }
+  .music-title {
+    font-size: 21px;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .music-sub {
+    font-size: 14px;
+    color: #94a3b8;
+    margin-top: 4px;
+    display: flex;
+    gap: 12px;
+  }
+  .prog-wrap {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .prog-track {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.22);
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #1ed760, #34d399);
+    width: 0%;
+  }
+  .lyrics-card {
+    height: 210px;
+    padding: 16px 18px;
+    border-radius: 20px;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+    text-align: center;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .lyric-line {
+    font-size: 16px;
+    color: #64748b;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lyric-line.current {
+    font-size: 20px;
+    font-weight: 800;
+    color: #f8fafc;
+    text-shadow: 0 0 18px rgba(30, 215, 96, 0.45);
+    white-space: normal;
+  }
+  .track-list {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .track-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.62);
+    border: 2px solid transparent;
+    font-size: 16px;
+    color: #cbd5e1;
+  }
+  .track-row.focused {
+    background: rgba(30, 64, 120, 0.8);
+    border-color: #38bdf8;
+    color: #fff;
+    font-weight: 700;
+  }
+  .track-row.playing {
+    color: #4ade80;
+  }
+  .track-idx {
+    width: 28px;
+    font-size: 14px;
+    color: #64748b;
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .track-name {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Loading Screen */
+  .loading-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    text-align: center;
+  }
+  .spinner {
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    border: 5px solid rgba(148, 163, 184, 0.2);
+    border-top-color: var(--loading-accent, #60a5fa);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loading-title { font-size: 28px; font-weight: 800; }
+  .loading-sub { font-size: 17px; color: #94a3b8; max-width: 400px; }
+
+  /* Global Overlays (Toast + Hold-to-Exit bar) */
+  .overlay-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 28px 24px 72px;
+    z-index: 99;
+  }
+  .hold-card {
+    display: none;
+    width: 100%;
+    padding: 14px 18px;
+    border-radius: 18px;
+    background: #111827;
+    border: 2px solid #ef4444;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  }
+  .hold-card.show { display: block; }
+  .hold-label {
+    font-size: 16px;
+    font-weight: 800;
+    color: #fca5a5;
+    margin-bottom: 8px;
+    text-align: center;
+  }
+  .hold-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: #1f2937;
+    overflow: hidden;
+  }
+  .hold-fill {
+    height: 100%;
+    background: #ef4444;
+    width: 0%;
+  }
+  .toast-pill {
+    display: none;
+    max-width: 460px;
+    padding: 13px 22px;
+    border-radius: 18px;
+    background: #0f172a;
+    border: 2px solid #38bdf8;
+    color: #f8fafc;
+    font-size: 17px;
+    font-weight: 700;
+    text-align: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+  }
+  .toast-pill.show { display: block; }
+</style>
+</head>
+<body>
+
+<div id="screen-desktop" class="screen active">
+  <div class="status-bar">
+    <div class="clock" id="d-clock">12:00</div>
+    <div class="status-right">
+      <div class="pill" id="d-profile">default</div>
+      <div class="pill brand">LarpPhone</div>
+    </div>
+  </div>
+  <div class="grid-wrap" id="d-grid"></div>
+  <div class="page-dots" id="d-dots"></div>
+  <div class="mini-music">
+    <div class="mini-disc">♫</div>
+    <div class="mini-info">
+      <div class="mini-title" id="d-m-title">暂无播放</div>
+      <div class="mini-lyric" id="d-m-lyric">按 X 播放/暂停 · Y 切下一首</div>
+    </div>
+    <div class="mini-state" id="d-m-state">IDLE</div>
+  </div>
+  <div class="hint-bar">↑↓←→ 选择 · A 打开 · X 播停 · Y 切歌 · R3 / H 退出</div>
+</div>
+
+<div id="screen-music" class="screen">
+  <div class="status-bar">
+    <div class="clock" id="m-clock">12:00</div>
+    <div class="status-right">
+      <div class="pill" id="m-mode">随机</div>
+      <div class="pill brand" id="m-vol">音量 25%</div>
+    </div>
+  </div>
+  <div class="music-header">
+    <div class="music-art">♫</div>
+    <div class="music-meta">
+      <div class="music-title" id="m-title">暂无曲目</div>
+      <div class="music-sub">
+        <span id="m-status">已暂停</span>
+        <span id="m-count">0 首</span>
+      </div>
+      <div class="prog-wrap">
+        <span id="m-elapsed">00:00</span>
+        <div class="prog-track"><div class="prog-fill" id="m-prog"></div></div>
+        <span id="m-dur">--:--</span>
+      </div>
+    </div>
+  </div>
+  <div class="lyrics-card" id="m-lyrics"></div>
+  <div class="track-list" id="m-tracks"></div>
+  <div class="hint-bar">↑↓ 选曲 · ←→ / LB RB 切歌 · A 播放 · X 模式 · Y 音量 · B 返回</div>
+</div>
+
+<div id="screen-loading" class="screen">
+  <div class="status-bar">
+    <div class="clock" id="l-clock">12:00</div>
+    <div class="status-right"><div class="pill brand">LarpPhone</div></div>
+  </div>
+  <div class="loading-body">
+    <div class="spinner" id="l-spinner"></div>
+    <div class="loading-title" id="l-title">正在启动...</div>
+    <div class="loading-sub" id="l-sub">正在建立连接并等待画面推流</div>
+  </div>
+  <div class="hint-bar" id="l-hint">长按 B / Backspace 强制返回桌面</div>
+</div>
+
+<div class="overlay-layer">
+  <div class="hold-card" id="ov-hold">
+    <div class="hold-label" id="ov-hold-label">继续按住返回桌面</div>
+    <div class="hold-track"><div class="hold-fill" id="ov-hold-fill"></div></div>
+  </div>
+  <div class="toast-pill" id="ov-toast"></div>
+</div>
+
+<script>
+(() => {
+  const PAGE_SIZE = 12;
+  const $ = (id) => document.getElementById(id);
+
+  function fmtTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '--:--';
+    const s = Math.floor(sec);
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function modeLabel(m) {
+    if (m === 'shuffle') return '随机播放';
+    if (m === 'single') return '单曲循环';
+    return '列表循环';
+  }
+
+  function renderDesktop(st) {
+    $('d-clock').textContent = st.clock || '12:00';
+    $('d-profile').textContent = st.active_profile || 'default';
+
+    const tiles = Array.isArray(st.tiles) ? st.tiles : [];
+    const focus = Math.max(0, Math.min(tiles.length - 1, Number(st.focus || 0)));
+    const totalPages = Math.max(1, Math.ceil(tiles.length / PAGE_SIZE));
+    const page = Math.floor(focus / PAGE_SIZE);
+    const slice = tiles.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
+    const grid = $('d-grid');
+    grid.innerHTML = '';
+    slice.forEach((t, idx) => {
+      const globalIdx = page * PAGE_SIZE + idx;
+      const el = document.createElement('div');
+      el.className = 'tile' + (globalIdx === focus ? ' focused' : '');
+      el.style.setProperty('--accent', t.accent || '#3b82f6');
+
+      if (t.connected && !t.is_music) {
+        const dot = document.createElement('div');
+        dot.className = 'live-dot';
+        el.appendChild(dot);
+      }
+      if (t.badge_count > 0) {
+        const b = document.createElement('div');
+        b.className = 'badge';
+        b.textContent = t.badge_count > 99 ? '99+' : String(t.badge_count);
+        el.appendChild(b);
+      }
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'icon-box';
+      if (t.has_icon) {
+        const img = document.createElement('img');
+        img.src = '/api/apps/' + encodeURIComponent(t.id) + '/icon';
+        img.onerror = () => {
+          iconBox.innerHTML = '<span class="icon-glyph">' + (t.name || t.id).slice(0, 1).toUpperCase() + '</span>';
+        };
+        iconBox.appendChild(img);
+      } else {
+        const g = document.createElement('span');
+        g.className = 'icon-glyph';
+        g.textContent = t.is_music ? '♫' : (t.name || t.id).slice(0, 1).toUpperCase();
+        iconBox.appendChild(g);
+      }
+      el.appendChild(iconBox);
+
+      const nm = document.createElement('div');
+      nm.className = 'tile-name';
+      nm.textContent = t.name || t.id;
+      el.appendChild(nm);
+
+      const sub = document.createElement('div');
+      sub.className = 'tile-sub';
+      sub.textContent = t.subtitle || (t.runtime === 'native' ? 'Native' : 'WebApp');
+      el.appendChild(sub);
+
+      grid.appendChild(el);
+    });
+
+    const dots = $('d-dots');
+    dots.innerHTML = '';
+    if (totalPages > 1) {
+      for (let i = 0; i < totalPages; i += 1) {
+        const d = document.createElement('div');
+        d.className = 'page-dot' + (i === page ? ' active' : '');
+        dots.appendChild(d);
+      }
+    }
+
+    const m = st.music || {};
+    $('d-m-title').textContent = m.current_title || '本地后台音乐（待机）';
+    const curLyric = Array.isArray(m.lyrics) && m.current_lyric_idx != null && m.lyrics[m.current_lyric_idx]
+      ? m.lyrics[m.current_lyric_idx].text
+      : '按 X 播放/暂停 · Y 切下一首';
+    $('d-m-lyric').textContent = curLyric;
+    $('d-m-state').textContent = m.is_playing ? 'PLAYING' : 'PAUSED';
+    $('d-m-state').style.color = m.is_playing ? '#4ade80' : '#94a3b8';
+  }
+
+  function renderMusic(st) {
+    const m = st.music || {};
+    $('m-clock').textContent = st.clock || '12:00';
+    $('m-mode').textContent = modeLabel(m.mode);
+    $('m-vol').textContent = '音量 ' + (m.volume ?? 25) + '%';
+    $('m-title').textContent = m.current_title || '未找到本地音乐';
+    $('m-status').textContent = m.is_playing ? '正在播放' : '已暂停';
+    const tracks = Array.isArray(m.tracks) ? m.tracks : [];
+    $('m-count').textContent = tracks.length + ' 首曲目';
+    $('m-elapsed').textContent = fmtTime(m.elapsed_secs);
+    $('m-dur').textContent = fmtTime(m.duration_secs);
+    const pct = (m.duration_secs && m.duration_secs > 0)
+      ? Math.max(0, Math.min(100, (m.elapsed_secs / m.duration_secs) * 100))
+      : 0;
+    $('m-prog').style.width = pct.toFixed(1) + '%';
+
+    const lyricsBox = $('m-lyrics');
+    lyricsBox.innerHTML = '';
+    const lyrics = Array.isArray(m.lyrics) ? m.lyrics : [];
+    if (!lyrics.length) {
+      const empty = document.createElement('div');
+      empty.className = 'lyric-line';
+      empty.textContent = '暂无歌词';
+      lyricsBox.appendChild(empty);
+    } else {
+      const cur = m.current_lyric_idx ?? 0;
+      const start = Math.max(0, cur - 1);
+      const end = Math.min(lyrics.length, start + 4);
+      for (let i = start; i < end; i += 1) {
+        const line = document.createElement('div');
+        line.className = 'lyric-line' + (i === cur ? ' current' : '');
+        line.textContent = lyrics[i].text || '';
+        lyricsBox.appendChild(line);
+      }
+    }
+
+    const listBox = $('m-tracks');
+    listBox.innerHTML = '';
+    const focus = Math.max(0, Math.min(tracks.length - 1, Number(m.focused_idx ?? 0)));
+    const playingIdx = m.current_idx;
+    const winSize = 7;
+    const winStart = Math.max(0, Math.min(Math.max(0, tracks.length - winSize), focus - 3));
+    const winEnd = Math.min(tracks.length, winStart + winSize);
+    for (let i = winStart; i < winEnd; i += 1) {
+      const row = document.createElement('div');
+      row.className = 'track-row' + (i === focus ? ' focused' : '') + (i === playingIdx ? ' playing' : '');
+      row.innerHTML = '<span class="track-idx">' + (i + 1) + '</span><span class="track-name"></span>';
+      row.querySelector('.track-name').textContent = tracks[i].title || tracks[i].name || '';
+      listBox.appendChild(row);
+    }
+  }
+
+  function renderLoading(st) {
+    $('l-clock').textContent = st.clock || '12:00';
+    $('l-title').textContent = st.loading_name || '正在启动应用...';
+    $('l-sub').textContent = st.loading_status || '正在启动并建立连接...';
+    $('l-spinner').style.setProperty('--loading-accent', st.loading_accent || '#60a5fa');
+    $('l-hint').textContent = st.hold_exit_uses_r3
+      ? '长按 R3 / H 强制返回桌面'
+      : '长按 B / Backspace 强制返回桌面';
+  }
+
+  function renderOverlays(st) {
+    const holdCard = $('ov-hold');
+    if (typeof st.hold_progress === 'number' && st.hold_progress > 0) {
+      holdCard.classList.add('show');
+      $('ov-hold-label').textContent = st.hold_exit_uses_r3
+        ? '继续按住 R3 / H 返回 LarpPhone 桌面'
+        : '继续按住 B / Backspace 返回 LarpPhone 桌面';
+      $('ov-hold-fill').style.width = Math.round(Math.max(0, Math.min(1, st.hold_progress)) * 100) + '%';
+    } else {
+      holdCard.classList.remove('show');
+    }
+
+    const toastEl = $('ov-toast');
+    if (st.toast && String(st.toast).trim()) {
+      toastEl.textContent = st.toast;
+      toastEl.classList.add('show');
+    } else {
+      toastEl.classList.remove('show');
+    }
+  }
+
+  window.__larpOsUpdate = function(st) {
+    if (!st || typeof st !== 'object') return;
+    const screen = st.screen || 'desktop';
+    const isOverlay = screen === 'overlay';
+    document.body.classList.toggle('overlay-mode', isOverlay);
+    $('screen-desktop').classList.toggle('active', screen === 'desktop');
+    $('screen-music').classList.toggle('active', screen === 'music');
+    $('screen-loading').classList.toggle('active', screen === 'loading');
+
+    if (screen === 'desktop') renderDesktop(st);
+    else if (screen === 'music') renderMusic(st);
+    else if (screen === 'loading') renderLoading(st);
+    renderOverlays(st);
+  };
+})();
+</script>
+</body>
+</html>

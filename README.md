@@ -1,58 +1,72 @@
-# larp-phone-hub
+# LarpPhone (`larp-phone`)
 
-Extensible in-game smartphone framework & video streaming hub for **GTA VI (`larp`)** — featuring a 3×4 app home grid, a built-in background music player with adaptive loudness normalization and automatic Windows audio output hot-switching, exclusive 11-key gamepad/keyboard input routing, lock-free 3-slot triple-buffered Shared Memory (`LPS1`), Windows Job Object process-tree lifecycle management, a WebSocket plugin bus, self-contained `.lpp` plugin packaging, and a local browser configuration WebUI.
+WebView2-unified in-game smartphone OS, WebApp/Native runtime host, and **LarpPhoneApp** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
 
-GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：一行 3 列原生主屏、内置后台本地音乐 APP（自适应响度均衡 + 50% 增益上限 + 自动跟随系统默认音频输出切换）、11 键独占输入门控、三槽无锁三缓冲共享内存推流（`LPS1`）、Windows Job Object 插件进程树生命周期管理、WebSocket 控制面与浏览器配置商店。
-
----
-
-## Core Architecture
-
-- **Microkernel Host (`phone-hub`)**:
-  - Watches in-game phone Render Target telemetry (`Local\LarpPhoneStatus` / `LPST`).
-  - Exclusively owns the game video output (`Local\LarpPhoneStreamFB` / `LPS1` lock-free 3-slot triple buffer) and input hijack lease (`FLAG_HIJACK_INPUT`).
-  - Runs the only built-in app (**Music**, with `.lrc` lyrics, two-stage gated ReplayGain loudness normalization, 50% linear gain cap + perceptual volume curve, and automatic Windows default audio output device switching).
-  - Hosts a local **WebSocket Plugin Bus** (`ws://127.0.0.1:19880/ws`) and a **Browser Config WebUI & Plugin Store** (`http://127.0.0.1:19880/`).
-  - Supervises spawned plugins and `--login` windows inside a Windows **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so zero orphan child processes remain when Phone Hub or GTA VI exits.
-- **Plugins (e.g. `hongguo`, `hghub`, `gba-emu`, `x-phone`, `tiktok-phone`, custom apps)**:
-  - Connect to Phone Hub over WebSocket, receive **10 standardized logical keys** + lifecycle + `config_update` events, and emit `exit` / `audio_focus` / `toast` / `notification`.
-  - Push `512×1024` BGRA8/RGBA8 frames to their own `LPS1` Shared Memory mapping (`Local\LarpPhoneApp_<id>`, supporting 3-slot `FLAG_TRIPLE_BUFFER`, `FLAG_SEQLOCK`, and legacy single-buffer; `phone-shm-sink.exe` publishes triple-buffered frames automatically).
-  - Keep all writable state self-contained inside `plugins/<id>/data/` (preserved atomically alongside `roms/` across `.lpp` upgrades).
-
-See detailed design specs:
-- [System Architecture](docs/architecture.md)
-- [Plugin Protocol (`LPS1` / `LPST` / WebSocket)](docs/plugin-protocol.md)
-- [Plugin Ecosystem, `.lpp` Packaging & WebApp Spec](docs/plugin-ecosystem.md)
+GTA6 (`larp`) 游戏内统一 WebView2 手机系统与 **LarpPhoneApp** 运行宿主（单文件 `larp-phone.exe`）：内置 WebView2 3×4 桌面与音乐播放器（支持 `.lrc` 与音频内嵌歌词、自适应响度均衡、50% 增益上限与系统默认音频输出热切换）、Web 优先应用运行时（静态 H5 / 远程 URL / 托管本地后端 + 固定安全域名 `http://<app_id>.larpphone.local/`）、内置桌面管理窗口（不调用外部 Chrome/Edge）、三槽无锁三缓冲共享内存推流（`LPS1`）、11 键独占输入路由与 Windows Job Object 进程树管理。
 
 ---
 
-## AI Skill: Adapt Open-Source Apps & Web Pages into Plugins
+## Single Binary, Unified WebView2 Architecture
 
-This repository ships a reusable agent skill at [`.agents/skills/phone-hub-plugin-adapter/SKILL.md`](.agents/skills/phone-hub-plugin-adapter/SKILL.md) to help contributors and AI coding agents (Antigravity, Codex, Claude Code, Cursor, etc.) convert existing open-source desktop apps (Electron / Tauri 2 / Rust / C++ / Python / emulators) or web pages/WebApps into compliant Phone Hub `.lpp` plugins.
+`larp-phone.exe` is a single Windows executable with subcommands:
 
-Included helper scripts (Python 3 stdlib only, zero external dependencies):
-- **Manifest & `.lpp` validator**:
-  ```powershell
-  python .agents/skills/phone-hub-plugin-adapter/scripts/validate_lpp.py path/to/plugin.lpp
-  ```
-- **Zero-GTA6 protocol & `LPS1` SHM verifier** (validates handshake, `ping`/`pong`, `config_update`, `512×1024` frame capture for both 3-slot triple-buffer and single-buffer + optional PNG screenshot, 10-key input, `blur` idle, and `terminate`):
-  ```powershell
-  python .agents/skills/phone-hub-plugin-adapter/scripts/mock_hub_verifier.py --manifest path/to/plugin.json --dump-png preview.png
-  ```
+| Invocation | Role |
+|---|---|
+| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders OS Home/Music/Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer), watches `Local\LarpPhoneStatus` (`LPST`), handles 11-key input hijack, and serves internal WebSocket App Bus (`ws://127.0.0.1:19880/ws`). |
+| `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: opens a dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install, Profile settings, Music library, and App login windows — **never launches external Chrome/Edge**. |
+| `larp-phone.exe webapp-host ...` | **Hidden WebApp Host** (spawned per running WebApp): hosts the app's VirtualHost (`http://<app_id>.larpphone.local/`), supervises optional managed local backend (`python`/`node`/`.exe`), injects frozen `window.larpPhoneApp` JS SDK, and streams `512×1024` BGRA8 frames over the unified Named Pipe (`\\.\pipe\LarpPhoneFrame`, `LPH1`+`LPF1`). |
+| `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI App Manager**: install `.lpa` packages (local file or HTTPS URL), list installed apps, remove apps, or inspect/edit Profiles. |
+
+---
+
+## LarpPhoneApp (`.lpa`) — Web-First Runtime Model
+
+In `app.json`, `runtime` defaults to `"webapp"`:
+
+1. **WebApp (`"runtime": "webapp"`, default)** — Zero SHM / zero WebSocket code required:
+   - **Mode 1 (Remote URL)**: e.g. X, TikTok, Bilibili Live (`url` + optional `inject_js` + `login_url`, zero `.exe` inside `.lpa`).
+   - **Mode 2 (Static H5)**: `static_dir: "web"` served at permanent Secure Context origin `http://<app_id>.larpphone.local/`.
+   - **Mode 3 (Managed Local Backend)**: `backend: { command, args, port: 0, health_path }` — host allocates port (or honors fixed port + fallback), supervises backend inside a nested Windows Job Object, and reverse-proxies HTTP/Range/SSE/WebSocket under `http://<app_id>.larpphone.local/` so `localStorage`/`IndexedDB`/cookies never break when ports change.
+   - **Mode 4 (Hybrid)**: `static_dir` + `backend` + `api_prefix` (e.g. `["/api/", "/ws/"]`).
+2. **Native (`"runtime": "native"`)** — Opt-in direct-SHM mode for game emulators or existing native pipelines (e.g. GBA emulator, Electron apps).
+
+See the full architecture & protocol specification:
+- [LarpPhone & LarpPhoneApp Architecture Specification](docs/larp-phone-app-architecture.md)
+- Reference WebApp examples:
+  - [`examples/static-notes`](examples/static-notes/) — Mode 2 Static H5 WebApp
+  - [`examples/python-backend-demo`](examples/python-backend-demo/) — Mode 3 Managed Python Backend WebApp (`port: 0` + VirtualHost)
+
+---
+
+## AI Skill: Build & Adapt LarpPhoneApps (`.lpa`)
+
+This repository ships a reusable agent skill at [`.agents/skills/larp-phone-app-adapter/SKILL.md`](.agents/skills/larp-phone-app-adapter/SKILL.md) for AI coding agents and contributors to build new WebApps or adapt existing projects into compliant `.lpa` packages.
+
+Included stdlib-only Python 3 verification scripts:
+```powershell
+# Static validator for app.json / app directory / .lpa archive
+python .agents/skills/larp-phone-app-adapter/scripts/validate_lpa.py path/to/app.lpa
+
+# Live zero-GTA6 E2E verifier (WebSocket bus + VirtualHost + LPS1 triple-buffer SHM + PNG dump)
+python .agents/skills/larp-phone-app-adapter/scripts/mock_phone_verifier.py `
+  --manifest path/to/app.json `
+  --larp-phone .\target\release\larp-phone.exe `
+  --dump-png preview.png
+```
 
 ---
 
 ## Controls (Gamepad & Keyboard 1:1 Aligned)
 
-While inside Phone Hub or any plugin app, **only** the 11 phone keys below are exclusively hijacked from the game (pure XInput + Win32 keyboard). **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
+While LarpPhone is active, **only** the 11 keys below are hijacked from GTA VI (pure XInput + Win32 keyboard). Triggers (`LT`/`RT`), analog sticks, `WASD`, and mouse continue passing through to the game.
 
-| Action | Gamepad | Keyboard | Delivered to Plugin? |
+| Action | Gamepad | Keyboard | Delivered to App? |
 |---|---|---|---|
-| Toggle Phone Hub On / Off (remembered across phone re-opens) | `R3` (Right Stick Click) | `H` | No (Hub system toggle, 0-frame leak) |
-| **Force-exit any plugin back to Hub Home** | **Hold `B` (normal) / Hold `R3` (game mode, ≥ 550 ms)** | **Hold `Backspace` / Hold `H` (≥ 550 ms)** | No (Hub OS Home key) |
+| Toggle LarpPhone On / Off (remembered across phone re-opens) | `R3` (Right Stick Click) | `H` | No (OS toggle, 0-frame leak) |
+| **Force-exit any App back to LarpPhone Home** | **Hold `B` (normal) / Hold `R3` (game mode, ≥ 550 ms)** | **Hold `Backspace` / Hold `H` (≥ 550 ms)** | No (OS Home key) |
 | Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` | Yes (`up` / `down` / `left` / `right`) |
 | Confirm / Play / Pause | `A` | `Enter` | Yes (`confirm`) |
-| Back / Plugin-decided Exit | Short press `B` (instant in game mode) | Short press `Backspace` | Yes (`back`) |
+| Back / App-decided Exit | Short press `B` (instant in game mode) | Short press `Backspace` | Yes (`back`) |
 | Function 1 / Function 2 | `X` / `Y` | `X` / `Y` | Yes (`fn1` / `fn2`) |
 | Left / Right Shoulder (e.g. GBA L / R) | `LB` / `RB` | `Q` / `E` | Yes (`lb` / `rb`) |
 
@@ -61,31 +75,24 @@ While inside Phone Hub or any plugin app, **only** the 11 phone keys below are e
 ## Quick Start
 
 ### Option A: Download Portable Bundle (Recommended)
-Download `larp-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/larp-phone-hub/releases) — includes patched `larp.exe`, `phone-hub.exe`, `phone-shm-sink.exe`, and all upstream runtime DLLs.
+Download `larp-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/larp-phone/releases) — includes patched `larp.exe`, single-binary `larp-phone.exe`, `larp-phone-manager.cmd`, and upstream `larp` runtime DLLs.
+Browse & install `.lpa` apps from [bramblex/larp-phone-apps](https://github.com/bramblex/larp-phone-apps/releases) inside the built-in Manager window.
 
 ### Option B: Build from Source (Patch-based, no `larp` fork required)
-This repository ships self-contained upstream patches under [`larp-patch/`](larp-patch/) (`phone_stream.rs`, minimal 4-file `hooks.patch`, and pinned `upstream.json`):
-
 ```powershell
-# 1. Fetch vanilla upstream larp (pinned release/commit in larp-patch/upstream.json), apply patches & build larp.exe
+# 1. Fetch upstream larp (pinned in larp-patch/upstream.json), apply hooks.patch & build larp.exe
 .\larp-patch\apply-and-build.ps1 -Test
 
-# Or target a specific upstream larp release tag (e.g. v1.4.0):
-.\larp-patch\apply-and-build.ps1 -Fetch -Ref v1.4.0 -Test
+# 2. Test & build single-binary larp-phone.exe
+cargo test --workspace
+cargo build --release
 
-# 2. Build & run Phone Hub
-cargo build --release --bins
-.\target\release\phone-hub.exe --config ..\phone-hub.json
+# 3. Open built-in Desktop Manager (WebView2, http://manager.larpphone.local/)
+.\target\release\larp-phone.exe manager --config ..\..\runtime\Larp-Phone\larp-phone.json
 ```
-
-### 3. Configure in Browser
-Open `http://127.0.0.1:19880/` in any browser to configure:
-- Music folder, playback mode (`shuffle` / `list` / `single`), volume (50% linear cap with adaptive loudness normalization)
-- One-click Plugin Store (`registry.json`), drag-and-drop `.lpp` install, per-plugin Profile settings, and external `--login` window
-- Live hub state, connected plugins, and quick music controls
 
 ---
 
 ## License
 
-GPL-3.0-only (matching `larp` / plugin ecosystem).
+GPL-3.0-only (matching `larp` and the LarpPhoneApp ecosystem).

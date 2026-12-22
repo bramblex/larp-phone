@@ -1,0 +1,14 @@
+[package]
+name = "larp-phone-protocol"
+version = "0.2.0"
+edition = "2024"
+description = "Shared LPS1/LPST binary protocol, lock-free 3-slot SHM, WebSocket messages, and AppManifest schema for LarpPhone"
+license = "GPL-3.0-only"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+] }

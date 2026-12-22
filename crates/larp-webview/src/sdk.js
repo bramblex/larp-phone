@@ -1,0 +1,211 @@
+// Built-in `window.larpPhoneApp` SDK injected automatically by LarpPhone WebView2 runtime.
+// All outbound calls bridge over Rust IPC -> LarpPhone WebSocket (100% immune to site CSP).
+(() => {
+  if (window.larpPhoneApp) return;
+
+  const boot = window.__LARP_PHONE_APP_BOOT__ || {};
+  const inputListeners = new Set();
+  const lifecycleListeners = new Set();
+  const profileListeners = new Set();
+
+  let focused = Boolean(boot.focused);
+  let profileSet = String(boot.profileSet || 'default');
+  let profile = Object.assign({}, boot.profile || {});
+  let autoAudioFocus = boot.autoAudioFocus !== false;
+  let autoMuteOnBlur = boot.autoMuteOnBlur !== false;
+  const backgroundAudio = Boolean(boot.backgroundAudio);
+
+  function postIpc(obj) {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(obj));
+      }
+    } catch (_) {}
+  }
+
+  function applyMediaVolume(percent) {
+    const raw = percent === undefined ? profile.volume : percent;
+    if (raw === undefined || raw === null) return;
+    const vol = Math.max(0, Math.min(1, Number(raw) / 100));
+    if (!Number.isFinite(vol)) return;
+    document.querySelectorAll('video, audio').forEach((m) => {
+      try {
+        m.volume = vol;
+        if (vol === 0) m.muted = true;
+      } catch (_) {}
+    });
+  }
+
+  function pauseAllMedia(mute) {
+    const shouldMute = mute === undefined ? autoMuteOnBlur : Boolean(mute);
+    document.querySelectorAll('video, audio').forEach((m) => {
+      try {
+        m.pause();
+        if (shouldMute) m.muted = true;
+      } catch (_) {}
+    });
+    postIpc({ type: 'audio_focus', action: 'release' });
+  }
+
+  function hasPlayingMedia() {
+    const els = document.querySelectorAll('video, audio');
+    for (let i = 0; i < els.length; i += 1) {
+      const m = els[i];
+      if (!m.paused && !m.ended) return true;
+    }
+    return false;
+  }
+
+  function onMediaEvent(ev) {
+    if (!autoAudioFocus) return;
+    const t = ev.target;
+    if (!t || (t.tagName !== 'VIDEO' && t.tagName !== 'AUDIO')) return;
+    if (ev.type === 'play') {
+      applyMediaVolume();
+      postIpc({ type: 'audio_focus', action: 'acquire' });
+    } else if (ev.type === 'pause' || ev.type === 'ended') {
+      if (!hasPlayingMedia()) {
+        postIpc({ type: 'audio_focus', action: 'release' });
+      }
+    }
+  }
+
+  document.addEventListener('play', onMediaEvent, true);
+  document.addEventListener('pause', onMediaEvent, true);
+  document.addEventListener('ended', onMediaEvent, true);
+
+  const mediaApi = Object.freeze({
+    applyVolume: applyMediaVolume,
+    pauseAll: pauseAllMedia,
+    setAutoAudioFocus(enabled) {
+      autoAudioFocus = Boolean(enabled);
+    },
+  });
+
+  const sdk = {
+    get version() { return 1; },
+    get appId() { return String(boot.appId || ''); },
+    get origin() { return String(boot.origin || location.origin); },
+    get width() { return Number(boot.width || 512); },
+    get height() { return Number(boot.height || 1024); },
+    get mode() { return String(boot.mode || 'phone'); },
+    get focused() { return focused; },
+    get profileSet() { return profileSet; },
+    get profile() { return Object.freeze(Object.assign({}, profile)); },
+    media: mediaApi,
+
+    onInput(cb) {
+      if (typeof cb !== 'function') return () => {};
+      inputListeners.add(cb);
+      return () => inputListeners.delete(cb);
+    },
+    onLifecycle(cb) {
+      if (typeof cb !== 'function') return () => {};
+      lifecycleListeners.add(cb);
+      return () => lifecycleListeners.delete(cb);
+    },
+    onProfile(cb) {
+      if (typeof cb !== 'function') return () => {};
+      profileListeners.add(cb);
+      return () => profileListeners.delete(cb);
+    },
+
+    exit(reason) {
+      postIpc({ type: 'exit', reason: reason || 'user_back' });
+    },
+    toast(text, durationMs) {
+      const payload = { type: 'toast', text: String(text || '') };
+      if (typeof durationMs === 'number') payload.duration_ms = Math.max(300, Math.round(durationMs));
+      postIpc(payload);
+    },
+    audioFocus(action) {
+      if (action === 'acquire' || action === 'release') {
+        postIpc({ type: 'audio_focus', action });
+      }
+    },
+    notify(opts) {
+      if (!opts || typeof opts !== 'object') return;
+      postIpc({
+        type: 'notification',
+        title: String(opts.title || ''),
+        body: String(opts.body || ''),
+        badge_count: typeof opts.badgeCount === 'number' ? opts.badgeCount : undefined,
+        priority: opts.priority || 'normal',
+        duration_ms: typeof opts.durationMs === 'number' ? opts.durationMs : undefined,
+      });
+    },
+    navigate(urlOrPath) {
+      postIpc({ type: '__navigate', url: String(urlOrPath || '/') });
+    },
+  };
+
+  Object.defineProperty(window, 'larpPhoneApp', {
+    value: Object.freeze(sdk),
+    writable: false,
+    configurable: false,
+  });
+
+  // Internal dispatch hook invoked by Rust `larp-webview` bridge.
+  Object.defineProperty(window, '__larpPhoneAppDispatch', {
+    value(msg) {
+      if (!msg || typeof msg !== 'object') return;
+      switch (msg.type) {
+        case 'input': {
+          const ev = {
+            key: String(msg.key || ''),
+            phase: String(msg.phase || 'press'),
+            repeat: Boolean(msg.repeat),
+          };
+          if (inputListeners.size > 0) {
+            inputListeners.forEach((fn) => {
+              try { fn(ev); } catch (_) {}
+            });
+          } else if (ev.phase !== 'release') {
+            // Zero-script fallback navigation for simple static / local web pages
+            if (ev.key === 'down') window.scrollBy({ top: 320, behavior: 'smooth' });
+            else if (ev.key === 'up') window.scrollBy({ top: -320, behavior: 'smooth' });
+            else if (ev.key === 'back') sdk.exit('user_back');
+          }
+          break;
+        }
+        case 'lifecycle': {
+          const st = String(msg.state || '');
+          if (st === 'focus') {
+            focused = true;
+            applyMediaVolume();
+          } else if (st === 'blur' || st === 'suspend') {
+            focused = false;
+            const userAutoMute = profile.auto_mute_on_blur !== false;
+            if (autoMuteOnBlur && userAutoMute && !backgroundAudio) {
+              pauseAllMedia(true);
+            }
+          } else if (st === 'terminate') {
+            focused = false;
+            pauseAllMedia(true);
+          }
+          lifecycleListeners.forEach((fn) => {
+            try { fn(st); } catch (_) {}
+          });
+          break;
+        }
+        case 'profile': {
+          if (typeof msg.profile_set === 'string') profileSet = msg.profile_set;
+          if (msg.settings && typeof msg.settings === 'object') {
+            profile = Object.assign({}, profile, msg.settings);
+            if (typeof profile.auto_mute_on_blur === 'boolean') {
+              autoMuteOnBlur = profile.auto_mute_on_blur;
+            }
+            applyMediaVolume();
+            const snap = Object.freeze(Object.assign({}, profile));
+            profileListeners.forEach((fn) => {
+              try { fn(snap, profileSet); } catch (_) {}
+            });
+          }
+          break;
+        }
+      }
+    },
+    writable: false,
+    configurable: false,
+  });
+})();

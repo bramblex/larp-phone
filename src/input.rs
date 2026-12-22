@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Input::XboxController::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::protocol::LogicalKey;
+use larp_phone_protocol::LogicalKey;
 
 const BIT_UP: u32 = 1 << 0;
 const BIT_DOWN: u32 = 1 << 1;

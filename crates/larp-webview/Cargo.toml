@@ -1,0 +1,24 @@
+[package]
+name = "larp-webview"
+version = "0.2.0"
+edition = "2024"
+description = "Unified hidden system WebView2 streaming kernel, PAC VirtualHost router, backend supervisor, and window.larpPhoneApp SDK for LarpPhone"
+license = "GPL-3.0-only"
+
+[dependencies]
+larp-phone-protocol = { path = "../larp-phone-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.37"
+tracing = "0.1"
+tungstenite = "0.29"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+wry = "0.57"

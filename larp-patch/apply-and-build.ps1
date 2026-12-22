@@ -43,7 +43,7 @@ if (-not (Test-Path (Join-Path $LarpDir ".git"))) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Write-Host "[2/4] Checking out clean upstream baseline ($targetRef) and applying Phone Hub patches..."
+Write-Host "[2/4] Checking out clean upstream baseline ($targetRef) and applying LarpPhone patches..."
 Push-Location $LarpDir
 try {
     git reset --hard
@@ -81,7 +81,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to apply hooks.patch onto $targetRef ($resolvedShort). Resolve conflicts in $LarpDir and re-run export-patch.ps1."
     }
-    Write-Host "Applied Phone Hub patches cleanly on top of $resolvedShort."
+    Write-Host "Applied LarpPhone patches cleanly on top of $resolvedShort."
 
     if ($ApplyOnly) {
         return
@@ -103,7 +103,7 @@ try {
     }
 
     if ($Test) {
-        Write-Host "[3/4] Running Phone Hub unit tests inside larp-gpu & larp-hle..."
+        Write-Host "[3/4] Running LarpPhone unit tests inside larp-gpu & larp-hle..."
         cargo test -p larp-gpu --lib -- phone_stream
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cargo test -p larp-hle --lib -- phone_hijack enter_key_preempt
@@ -139,7 +139,7 @@ try {
         $commitDate = (git show -s --format='%ci' $resolvedBase).Trim()
         $hubCommit = (git -C $HubRepoDir rev-parse --short=8 HEAD 2>$null).Trim()
         @(
-            "LarpCity ($resolvedShort) - Windows NVIDIA (Phone Hub patch @ $hubCommit)"
+            "LarpCity ($resolvedShort) - Windows NVIDIA (LarpPhone patch @ $hubCommit)"
             "UpstreamRef: $targetRef"
             "BaseMain: $resolvedShort"
             "UpstreamCommit: $resolvedBase"

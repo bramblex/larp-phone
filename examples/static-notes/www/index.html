@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=512, initial-scale=1.0">
+<title>静态备忘录</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 512px; height: 1024px; overflow: hidden;
+    background: #0b1120; color: #f8fafc;
+    font-family: "Microsoft YaHei UI", sans-serif;
+    display: flex; flex-direction: column; padding: 28px 24px;
+  }
+  h1 { font-size: 26px; margin-bottom: 6px; color: #34d399; }
+  .origin { font-size: 13px; color: #64748b; margin-bottom: 18px; }
+  .list { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .item {
+    padding: 16px 18px; border-radius: 16px; background: #16233d;
+    border: 2px solid transparent; font-size: 18px; display: flex; justify-content: space-between;
+  }
+  .item.focused { border-color: #34d399; background: #1e3357; }
+  .item.done { opacity: 0.55; text-decoration: line-through; }
+  .hint { text-align: center; font-size: 14px; color: #94a3b8; padding-top: 12px; }
+</style>
+</head>
+<body>
+  <h1 id="hdr">Vice City 待办</h1>
+  <div class="origin" id="org"></div>
+  <div class="list" id="list"></div>
+  <div class="hint">↑↓ 选择 · A 勾选完成 · X 新增 · B 返回桌面</div>
+<script>
+  const app = window.larpPhoneApp;
+  const KEY = 'larp_static_notes_v1';
+  let items = JSON.parse(localStorage.getItem(KEY) || 'null') || [
+    { text: '去海滩试驾新车', done: false },
+    { text: '测试 VirtualHost 持久化存储', done: false },
+    { text: '在车里听本地后台音乐', done: true },
+  ];
+  let idx = 0;
+
+  function save() { localStorage.setItem(KEY, JSON.stringify(items)); }
+  function render() {
+    document.getElementById('hdr').textContent = app?.profile?.title || 'Vice City 待办';
+    document.getElementById('org').textContent = 'Origin: ' + location.origin + ' (Secure=' + window.isSecureContext + ')';
+    const box = document.getElementById('list');
+    box.innerHTML = '';
+    items.forEach((it, i) => {
+      const el = document.createElement('div');
+      el.className = 'item' + (i === idx ? ' focused' : '') + (it.done ? ' done' : '');
+      el.innerHTML = '<span></span><span>' + (it.done ? '✔' : '○') + '</span>';
+      el.firstChild.textContent = it.text;
+      box.appendChild(el);
+    });
+  }
+
+  app?.onProfile(() => render());
+  app?.onInput(({ key, phase }) => {
+    if (phase === 'release') return;
+    if (key === 'up') idx = (idx - 1 + items.length) % items.length;
+    else if (key === 'down') idx = (idx + 1) % items.length;
+    else if (key === 'confirm') { items[idx].done = !items[idx].done; save(); app.toast('已更新状态', 900); }
+    else if (key === 'fn1') { items.push({ text: '新任务 #' + (items.length + 1), done: false }); idx = items.length - 1; save(); app.toast('已新增待办', 900); }
+    else if (key === 'back') app.exit('user_back');
+    render();
+  });
+  render();
+</script>
+</body>
+</html>

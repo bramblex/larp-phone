@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "static-notes",
+  "version": "0.1.0",
+  "min_phone_protocol": 1,
+  "name": "静态备忘录",
+  "subtitle": "纯 H5 示例",
+  "accent": "#10b981",
+  "icon": "icon.png",
+  "webapp": {
+    "static_dir": "www",
+    "url": "/index.html",
+    "fps": 20
+  },
+  "settings_schema": [
+    { "key": "title", "label": "标题", "type": "string", "default": "Vice City 待办" }
+  ]
+}

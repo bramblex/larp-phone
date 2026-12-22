@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "py-demo",
+  "version": "0.1.0",
+  "min_phone_protocol": 1,
+  "name": "Python 后端示例",
+  "subtitle": "托管本地服务 + VirtualHost",
+  "accent": "#06b6d4",
+  "icon": "icon.png",
+  "webapp": {
+    "url": "/",
+    "fps": 20,
+    "backend": {
+      "cmd": "python",
+      "args": ["server.py"],
+      "cwd": ".",
+      "port": 0,
+      "ready_path": "/health",
+      "ready_timeout_ms": 10000,
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

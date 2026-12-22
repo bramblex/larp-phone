@@ -1,0 +1,157 @@
+# LarpPhone Protocol, `app.json` Manifest & `window.larpPhoneApp` Reference
+
+Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bramblex/larp-phone`.
+
+---
+
+## 1. Environment Variables Injected by LarpPhone
+
+| Variable | Example | Notes |
+|---|---|---|
+| `LARP_PHONE_WS` | `ws://127.0.0.1:19880/ws` | Control-plane WebSocket URL. Omitted in `--mode login`. |
+| `LARP_PHONE_FRAME_PIPE` | `\\.\pipe\LarpPhoneFrame` | Single-endpoint multi-instance Named Pipe (`LPH1` + `LPF1`) for all Apps. Omitted in `--mode login`. |
+| `LARP_PHONE_APP_ID` | `my-app` | App ID from `app.json`. |
+| `LARP_PHONE_WIDTH` / `LARP_PHONE_HEIGHT` | `512` / `1024` | Target framebuffer dimensions. |
+| `LARP_PHONE_APP_DIR` | `...\apps\my-app` | Installed app root directory. |
+| `LARP_PHONE_DATA_DIR` | `...\apps\my-app\data` | **Self-contained writable runtime dir** (preserved across `.lpa` upgrades). |
+| `WEBVIEW2_USER_DATA_FOLDER` | `...\apps\my-app\data\webview2` | Isolates WebView2 cookies/storage and shares them between `phone` and `login` modes. |
+| `LARP_PHONE_PROFILE_PATH` | `...\profiles\default\my-app.json` | Active user profile JSON overrides. |
+| `LARP_BACKEND_HOST` / `LARP_BACKEND_PORT` | `127.0.0.1` / `54321` | Injected into `webapp.backend` processes. |
+| `LARP_WEBAPP_ORIGIN` | `http://my-app.larpphone.local` | Permanent port-free VirtualHost Origin injected into `webapp.backend`. |
+| `LARP_PHONE_MODE` | `phone` \| `login` | Launch mode injected into `webapp.backend`. |
+
+---
+
+## 2. `app.json` Manifest Schema
+
+Placed at `.lpa` archive root (`apps/<id>/app.json`). **`runtime` defaults to `"webapp"`**; native apps must explicitly declare `"runtime": "native"`.
+
+```json
+{
+  "schema_version": 1,
+  "id": "my-app",
+  "version": "0.1.0",
+  "min_phone_protocol": 1,
+  "name": "示例应用",
+  "subtitle": "托管后端 + VirtualHost",
+  "accent": "#06b6d4",
+  "icon": "icon.png",
+  "capabilities": {
+    "autostart": false,
+    "background_audio": false,
+    "disable_hold_exit": false,
+    "key_release": false,
+    "notifications": false
+  },
+  "webapp": {
+    "url": "/phone",
+    "login_url": "/settings",
+    "login_window": { "title": "", "width": 520, "height": 900 },
+    "static_dir": "",
+    "user_agent": "ios",
+    "autoplay": true,
+    "fps": 30,
+    "auto_audio_focus": true,
+    "auto_mute_on_blur": true,
+    "scripts": ["scripts/app.js"],
+    "styles": ["styles/app.css"],
+    "reload_url_on_settings": [],
+    "backend": {
+      "cmd": "python",
+      "args": ["server.py", "--port", "{{port}}"],
+      "cwd": ".",
+      "port": 0,
+      "port_fallback": false,
+      "api_prefix": "",
+      "ready_path": "/health",
+      "ready_timeout_ms": 15000,
+      "start_in_login_mode": true,
+      "env": { "PYTHONUNBUFFERED": "1" }
+    }
+  },
+  "settings_schema": [
+    { "key": "volume", "label": "音量 (%)", "type": "number", "min": 0, "max": 100, "default": 50 },
+    { "key": "proxy", "label": "代理地址", "type": "string", "default": "" }
+  ]
+}
+```
+
+### VirtualHost & Template Placeholders
+- Placeholders supported in `webapp.url`, `webapp.login_url`, `backend.args`, and `backend.env`: `{{port}}`, `{{data_dir}}`, `{{app_dir}}`, and `{{<setting_key>}}`.
+- Any relative `url` / `login_url` (e.g. `""`, `"/"`, `"/phone"`) resolves to **`http://<app_id>.larpphone.local/...`** (Secure Context enabled via PAC VirtualHost router, supporting static files, HTTP `Range`, SSE, and WebSocket `Upgrade` proxying).
+
+---
+
+## 3. `window.larpPhoneApp` JavaScript SDK
+
+Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; outbound calls cross Rust IPC -> LarpPhone WS (100% immune to site CSP).
+
+```ts
+window.larpPhoneApp.version        // 1
+window.larpPhoneApp.appId          // string
+window.larpPhoneApp.origin         // "http://<app_id>.larpphone.local" or remote origin
+window.larpPhoneApp.width / height // 512 / 1024
+window.larpPhoneApp.mode           // "phone" | "login"
+window.larpPhoneApp.focused        // boolean
+window.larpPhoneApp.profileSet     // string
+window.larpPhoneApp.profile        // Readonly<Record<string, unknown>>
+
+const unsub1 = window.larpPhoneApp.onInput(({ key, phase, repeat }) => {});
+const unsub2 = window.larpPhoneApp.onLifecycle((state) => {}); // "focus"|"blur"|"suspend"|"terminate"
+const unsub3 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
+
+window.larpPhoneApp.exit(reason?: string);
+window.larpPhoneApp.toast(text: string, durationMs?: number);
+window.larpPhoneApp.audioFocus('acquire' | 'release');
+window.larpPhoneApp.notify({ title, body?, badgeCount?, priority?, durationMs? });
+window.larpPhoneApp.navigate(urlOrPath: string);
+
+window.larpPhoneApp.media.applyVolume(percent?: number);
+window.larpPhoneApp.media.pauseAll(mute?: boolean);
+window.larpPhoneApp.media.setAutoAudioFocus(enabled: boolean);
+```
+
+---
+
+## 4. Unified `LPH1` / `LPF1` Named Pipe & WebSocket Protocol (For Explicit `"runtime": "native"` Apps)
+
+All apps (WebApps via `webapp-host` and explicit Native apps) stream video through **`LARP_PHONE_FRAME_PIPE`** (default `\\.\pipe\LarpPhoneFrame`, `PIPE_ACCESS_INBOUND`, 4 MiB kernel buffer, `PIPE_UNLIMITED_INSTANCES`). Open with standard write-only file I/O (`OpenOptions::write(true)`, `fs.openSync(pipe, 'w')`, `open(pipe, 'wb', buffering=0)`), retrying transient `ERROR_PIPE_BUSY` (231) after 20–50 ms.
+
+### `LPH1` Handshake (Sent Once on Connect, Little-Endian)
+| Offset | Size | Type | Description |
+|---|---|---|---|
+| `0` | 4 | `[u8; 4]` | Magic `"LPH1"` |
+| `4` | 1 | `u8` | Version (`1`) |
+| `5` | 1 | `u8` | Flags (`0`) |
+| `6` | 2 | `u16` | `app_id_len` (`1..=128`) |
+| `8` | `app_id_len` | UTF-8 | `app_id` binding this pipe instance |
+
+### `LPF1` Frame Packet (Repeated Per Frame, Little-Endian)
+| Offset | Size | Type | Description |
+|---|---|---|---|
+| `0` | 4 | `[u8; 4]` | Magic `"LPF1"` |
+| `4` | 2 | `u16` | `width` (default `512`) |
+| `6` | 2 | `u16` | `height` (default `1024`) |
+| `8` | 1 | `u8` | `format`: `0 = BGRA8`, `1 = RGBA8` |
+| `9` | 1 | `u8` | `flags`: `0` (bit 0 = `FLIP_Y`) |
+| `10` | 2 | `u16` | `reserved` (`0`) |
+| `12` | 4 | `u32` | `len` (MUST strictly equal `width * height * 4`) |
+| `16` | `len` | `[u8; len]` | Packed 32-bpp pixel payload |
+
+### Multi-App Performance Gating
+1. **Source stop**: Stop writing frames immediately on WS `lifecycle: blur | suspend` (0% CPU, 0 bytes transferred).
+2. **Foreground direct write**: Only `app_id == active_app_id` writes directly into `Local\LarpPhoneStreamFB` next free slot (~0.3–0.5 ms per `512×1024` frame).
+3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, LarpPhone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
+
+### Control Plane (WebSocket `LARP_PHONE_WS`)
+- **10 logical keys** over WS `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`.
+- **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
+
+---
+
+## 5. CLI (`larp-phone.exe`)
+
+- `larp-phone.exe [--config <path>] [--always-open] [--open-ui]` — Run LarpPhone OS (built-in hidden WebView2 UI at `http://os.larpphone.local/os` + `FramePipeServer` on `\\.\pipe\LarpPhoneFrame`)
+- `larp-phone.exe manager [--config <path>] [--port <p>]` — Open standalone desktop Manager WebView2 window (`http://manager.larpphone.local/`)
+- `larp-phone.exe webapp-host --manifest <app.json> [--mode phone|login]` — Run an isolated WebApp host instance
+- `larp-phone.exe app <list | install <path.lpa|url> | remove <id> | profile <list|use>>`

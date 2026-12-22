@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Static validator for larp-phone-hub `plugin.json` manifests and `.lpp` ZIP packages.
+Static validator for LarpPhone `app.json` manifests and `.lpa` ZIP packages.
 Zero third-party dependencies (Python 3 stdlib only).
 
 Usage:
-  python validate_lpp.py path/to/my-plugin.lpp
-  python validate_lpp.py path/to/plugin-dir/
-  python validate_lpp.py path/to/plugin.json
+  python validate_lpa.py path/to/my-app.lpa
+  python validate_lpa.py path/to/app-dir/
+  python validate_lpa.py path/to/app.json
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import posixpath
 import re
 import struct
@@ -23,9 +22,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-MAX_LPP_BYTES = 256 * 1024 * 1024  # 256 MiB (matches phone-hub/src/server.rs)
-CURRENT_HUB_PROTOCOL = 1
+MAX_LPA_BYTES = 256 * 1024 * 1024  # 256 MiB
+CURRENT_PHONE_PROTOCOL = 1
 SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+RESERVED_IDS = {".", "..", "music", "os", "manager"}
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 WIN_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]|^\\\\")
 VALID_SETTING_TYPES = {"string", "number", "bool", "select", "path", "secret"}
@@ -36,6 +36,7 @@ KNOWN_CAPABILITIES = {
     "key_release",
     "notifications",
 }
+KNOWN_PATH_RUNTIMES = {"python", "python3", "py", "node", "bun", "deno", "uv", "java", "php", "ruby"}
 SUSPICIOUS_BUNDLE_PARTS = {
     "profiles",
     "ebwebview",
@@ -69,15 +70,12 @@ def is_unsafe_rel_path(raw: str) -> bool:
         return False
     if WIN_ABS_RE.match(s) or s.startswith("/") or s.startswith("\\"):
         return True
-    norm = s.replace("\\", "/")
-    parts = [p for p in norm.split("/") if p]
+    parts = [p for p in s.replace("\\", "/").split("/") if p]
     return ".." in parts
 
 
 def parse_png_dimensions(data: bytes) -> tuple[int, int] | None:
-    if len(data) < 24 or data[:8] != PNG_MAGIC:
-        return None
-    if data[12:16] != b"IHDR":
+    if len(data) < 24 or data[:8] != PNG_MAGIC or data[12:16] != b"IHDR":
         return None
     w, h = struct.unpack(">II", data[16:24])
     return (w, h)
@@ -88,36 +86,41 @@ def validate_manifest(
     rep: Report,
     *,
     file_exists_fn,
+    dir_exists_fn,
     read_bytes_fn,
     strict_files: bool,
 ) -> None:
     if not isinstance(mf, dict):
-        rep.error("plugin.json root must be a JSON object")
+        rep.error("app.json root must be a JSON object")
         return
 
     schema_ver = mf.get("schema_version", 1)
     if schema_ver != 1:
         rep.error(f"schema_version must be 1 (got {schema_ver!r})")
 
-    min_proto = mf.get("min_hub_protocol", 1)
-    if not isinstance(min_proto, int) or min_proto < 1 or min_proto > CURRENT_HUB_PROTOCOL:
-        rep.error(
-            f"min_hub_protocol must be an integer in 1..={CURRENT_HUB_PROTOCOL} (got {min_proto!r})"
-        )
+    min_proto = mf.get("min_phone_protocol", mf.get("min_hub_protocol", 1))
+    if not isinstance(min_proto, int) or min_proto < 1 or min_proto > CURRENT_PHONE_PROTOCOL:
+        rep.error(f"min_phone_protocol must be in 1..={CURRENT_PHONE_PROTOCOL} (got {min_proto!r})")
 
-    plugin_id = str(mf.get("id", "")).strip()
-    if not plugin_id:
+    app_id = str(mf.get("id", "")).strip()
+    if not app_id:
         rep.error("id is required and cannot be empty")
-    elif plugin_id in {".", "..", "music"}:
-        rep.error(f"id '{plugin_id}' is reserved and forbidden")
-    elif not SLUG_RE.match(plugin_id):
-        rep.error(f"id '{plugin_id}' must match ^[A-Za-z0-9_-]{{1,64}}$")
+    elif app_id in RESERVED_IDS:
+        rep.error(f"id '{app_id}' is reserved and forbidden")
+    elif not SLUG_RE.match(app_id):
+        rep.error(f"id '{app_id}' must match ^[A-Za-z0-9_-]{{1,64}}$")
     else:
-        rep.info(f"Plugin ID: {plugin_id}")
+        rep.info(f"App ID: {app_id}")
 
     name = str(mf.get("name", "")).strip()
     if not name:
         rep.error("name is required and cannot be empty")
+
+    runtime = str(mf.get("runtime", "webapp")).strip().lower()
+    if runtime not in {"webapp", "native"}:
+        rep.error(f"runtime must be 'webapp' (default) or 'native' (got {runtime!r})")
+    else:
+        rep.info(f"Runtime: {runtime}")
 
     accent = str(mf.get("accent", "#3b82f6")).strip()
     if accent and not HEX_COLOR_RE.match(accent):
@@ -126,32 +129,76 @@ def validate_manifest(
     shm_name = str(mf.get("shm_name", "")).strip()
     if shm_name:
         if shm_name.lower() == r"local\larpphonestreamfb":
-            rep.error("shm_name MUST NOT be Local\\LarpPhoneStreamFB (owned exclusively by Phone Hub)")
+            rep.error("shm_name MUST NOT be Local\\LarpPhoneStreamFB (owned exclusively by LarpPhone)")
         elif not shm_name.startswith(r"Local\LarpPhoneApp_"):
             rep.warn(f"shm_name '{shm_name}' does not follow convention Local\\LarpPhoneApp_<id>")
 
-    # Entry spec
-    entry = mf.get("entry")
-    if not isinstance(entry, dict):
-        rep.error("entry object is required")
+    if runtime == "webapp":
+        webapp = mf.get("webapp")
+        if not isinstance(webapp, dict):
+            rep.error("runtime='webapp' (default) requires a `webapp` object (for native apps, set runtime='native')")
+        else:
+            url = str(webapp.get("url", "")).strip()
+            static_dir = str(webapp.get("static_dir", "")).strip()
+            backend = webapp.get("backend")
+            if not url and not static_dir and not isinstance(backend, dict):
+                rep.error("webapp must specify at least one of `url`, `static_dir`, or `backend`")
+            if static_dir:
+                if is_unsafe_rel_path(static_dir):
+                    rep.error(f"webapp.static_dir must be a safe relative path (got {static_dir!r})")
+                elif strict_files and not dir_exists_fn(static_dir):
+                    rep.error(f"webapp.static_dir not found inside package/dir: {static_dir}")
+            for list_field in ("scripts", "styles"):
+                items = webapp.get(list_field, [])
+                if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+                    rep.error(f"webapp.{list_field} must be a list of relative file paths")
+                else:
+                    for rel in items:
+                        if is_unsafe_rel_path(rel):
+                            rep.error(f"webapp.{list_field} contains unsafe path: {rel!r}")
+                        elif strict_files and not file_exists_fn(rel):
+                            rep.error(f"webapp.{list_field} file not found: {rel}")
+            fps = webapp.get("fps", 30)
+            if not isinstance(fps, int) or fps < 1 or fps > 60:
+                rep.error(f"webapp.fps must be an integer in 1..=60 (got {fps!r})")
+            if backend is not None:
+                if not isinstance(backend, dict):
+                    rep.error("webapp.backend must be an object")
+                else:
+                    bcmd = str(backend.get("cmd", "")).strip()
+                    bcwd = str(backend.get("cwd", ".")).strip()
+                    if not bcmd:
+                        rep.error("webapp.backend.cmd is required when backend is declared")
+                    elif bcmd.lower() not in KNOWN_PATH_RUNTIMES:
+                        if is_unsafe_rel_path(bcmd):
+                            rep.error(f"webapp.backend.cmd must be a safe relative path or PATH runtime (got {bcmd!r})")
+                        elif strict_files and not file_exists_fn(bcmd):
+                            rep.error(f"webapp.backend.cmd target not found inside package/dir: {bcmd}")
+                    if bcwd and is_unsafe_rel_path(bcwd):
+                        rep.error(f"webapp.backend.cwd must be a safe relative path (got {bcwd!r})")
+                    bport = backend.get("port", 0)
+                    if not isinstance(bport, int) or bport < 0 or bport > 65535:
+                        rep.error(f"webapp.backend.port must be in 0..=65535 (got {bport!r})")
     else:
-        cmd = str(entry.get("cmd", "")).strip()
-        cwd = str(entry.get("cwd", ".")).strip()
-        if not cmd:
-            rep.error("entry.cmd is required")
-        elif is_unsafe_rel_path(cmd):
-            rep.error(f"entry.cmd must be a safe relative path (got {cmd!r})")
-        elif strict_files and not file_exists_fn(cmd):
-            rep.error(f"entry.cmd target not found inside package/dir: {cmd}")
-
-        if cwd and is_unsafe_rel_path(cwd):
-            rep.error(f"entry.cwd must be a safe relative path (got {cwd!r})")
-
-        for field_name in ("args", "login_args"):
-            val = entry.get(field_name)
-            if val is not None:
-                if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
-                    rep.error(f"entry.{field_name} must be a list of strings")
+        entry = mf.get("entry")
+        if not isinstance(entry, dict):
+            rep.error("runtime='native' requires an `entry` object")
+        else:
+            cmd = str(entry.get("cmd", "")).strip()
+            cwd = str(entry.get("cwd", ".")).strip()
+            if not cmd:
+                rep.error("entry.cmd is required for runtime='native'")
+            elif is_unsafe_rel_path(cmd):
+                rep.error(f"entry.cmd must be a safe relative path (got {cmd!r})")
+            elif strict_files and not file_exists_fn(cmd):
+                rep.error(f"entry.cmd target not found inside package/dir: {cmd}")
+            if cwd and is_unsafe_rel_path(cwd):
+                rep.error(f"entry.cwd must be a safe relative path (got {cwd!r})")
+            for field_name in ("args", "login_args"):
+                val = entry.get(field_name)
+                if val is not None:
+                    if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                        rep.error(f"entry.{field_name} must be a list of strings")
 
     # Icon
     icon = str(mf.get("icon", "")).strip()
@@ -163,16 +210,13 @@ def validate_manifest(
         if not file_exists_fn(icon):
             rep.error(f"icon file not found: {icon}")
         else:
-            raw_icon = read_bytes_fn(icon)
-            dims = parse_png_dimensions(raw_icon)
+            dims = parse_png_dimensions(read_bytes_fn(icon))
             if dims is None:
                 rep.error(f"icon '{icon}' is not a valid PNG file")
             else:
                 rep.info(f"Icon '{icon}': {dims[0]}x{dims[1]} PNG")
                 if dims[0] != dims[1] or dims[0] < 64 or dims[0] > 1024:
-                    rep.warn(
-                        f"icon '{icon}' is {dims[0]}x{dims[1]} (recommended square PNG, 128x128 to 512x512)"
-                    )
+                    rep.warn(f"icon '{icon}' is {dims[0]}x{dims[1]} (recommended square PNG, 128x128..1024x1024)")
 
     # Capabilities
     caps = mf.get("capabilities", {})
@@ -207,37 +251,28 @@ def validate_manifest(
             if not label:
                 rep.error(f"settings_schema[{idx}] ('{key}') missing label")
             if ftype not in VALID_SETTING_TYPES:
-                rep.error(
-                    f"settings_schema[{idx}] ('{key}') invalid type '{ftype}' "
-                    f"(allowed: {', '.join(sorted(VALID_SETTING_TYPES))})"
-                )
+                rep.error(f"settings_schema[{idx}] ('{key}') invalid type '{ftype}'")
             if ftype == "select":
                 opts = item.get("options")
                 if not isinstance(opts, list) or len(opts) == 0 or not all(isinstance(o, str) for o in opts):
-                    rep.error(f"settings_schema[{idx}] ('{key}') select field requires non-empty string options[]")
+                    rep.error(f"settings_schema[{idx}] ('{key}') select requires non-empty string options[]")
                 elif "default" in item and item["default"] not in opts:
                     rep.warn(f"settings_schema[{idx}] ('{key}') default {item['default']!r} not in options")
-            if ftype == "number":
-                mn = item.get("min")
-                mx = item.get("max")
-                if mn is not None and mx is not None and isinstance(mn, (int, float)) and isinstance(mx, (int, float)):
-                    if mn > mx:
-                        rep.error(f"settings_schema[{idx}] ('{key}') min ({mn}) > max ({mx})")
 
 
-def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
+def validate_lpa_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
     size = path.stat().st_size
     size_mb = size / (1024 * 1024)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     rep.info(f"Archive: {path.name} ({size_mb:.2f} MiB)")
     rep.info(f"SHA-256: {digest}")
-    if size > MAX_LPP_BYTES:
-        rep.error(f"Archive exceeds 256 MiB WebUI upload limit ({size_mb:.2f} MiB)")
+    if size > MAX_LPA_BYTES:
+        rep.error(f"Archive exceeds 256 MiB upload limit ({size_mb:.2f} MiB)")
 
     try:
         zf = zipfile.ZipFile(path, "r")
     except zipfile.BadZipFile as exc:
-        rep.error(f"Not a valid ZIP/.lpp archive: {exc}")
+        rep.error(f"Not a valid ZIP/.lpa archive: {exc}")
         return
 
     with zf:
@@ -245,7 +280,6 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
         manifest_entry: str | None = None
         strip_prefix = ""
 
-        # Check Zip-Slip and locate plugin.json (root or single top-level dir)
         for raw_name in names:
             norm = raw_name.replace("\\", "/")
             if norm.startswith("/") or WIN_ABS_RE.match(raw_name):
@@ -256,24 +290,24 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
                 rep.error(f"Dangerous Zip-Slip path: {raw_name}")
                 continue
             if len(parts) >= 2 and parts[0].lower() == "data":
-                rep.warn(f"Runtime plugin data/ entry bundled in .lpp: {raw_name}")
+                rep.warn(f"Runtime app data/ entry bundled in .lpa: {raw_name}")
             for p in parts:
                 if p.lower() in SUSPICIOUS_BUNDLE_PARTS:
-                    rep.warn(f"Suspicious user-data/secret entry bundled in .lpp: {raw_name}")
+                    rep.warn(f"Suspicious user-data/secret entry bundled in .lpa: {raw_name}")
                     break
-            if len(parts) == 1 and parts[0] == "plugin.json":
+            if len(parts) == 1 and parts[0] == "app.json":
                 manifest_entry = raw_name
                 strip_prefix = ""
-            elif len(parts) == 2 and parts[1] == "plugin.json" and manifest_entry is None:
+            elif len(parts) == 2 and parts[1] == "app.json" and manifest_entry is None:
                 manifest_entry = raw_name
                 strip_prefix = parts[0] + "/"
 
         if manifest_entry is None:
-            rep.error("Missing plugin.json at archive root (or inside a single top-level directory)")
+            rep.error("Missing app.json at archive root (or inside a single top-level directory)")
             return
 
-        # Build normalized lookup table after stripping prefix
         rel_map: dict[str, str] = {}
+        dir_set: set[str] = set()
         for raw_name in names:
             norm = raw_name.replace("\\", "/")
             if strip_prefix:
@@ -283,8 +317,16 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
             else:
                 rel = norm
             rel = rel.lstrip("/")
-            if rel and not rel.endswith("/"):
+            if not rel:
+                continue
+            if rel.endswith("/"):
+                dir_set.add(rel.rstrip("/").lower())
+            else:
                 rel_map[rel.lower()] = raw_name
+                parent = posixpath.dirname(rel)
+                while parent and parent != ".":
+                    dir_set.add(parent.lower())
+                    parent = posixpath.dirname(parent)
 
         try:
             mf = json.loads(zf.read(manifest_entry).decode("utf-8-sig"))
@@ -296,18 +338,20 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
             key = posixpath.normpath(rel_path.replace("\\", "/")).lstrip("./").lower()
             return rel_map.get(key)
 
+        def dir_exists(rel_path: str) -> bool:
+            key = posixpath.normpath(rel_path.replace("\\", "/")).strip("./").lower()
+            return key in dir_set
+
         validate_manifest(
             mf,
             rep,
             file_exists_fn=lambda p: lookup(p) is not None,
+            dir_exists_fn=dir_exists,
             read_bytes_fn=lambda p: zf.read(lookup(p)),  # type: ignore[arg-type]
             strict_files=True,
         )
 
-        has_license = any(
-            k == "license" or k.startswith("license.") or k == "copying"
-            for k in rel_map
-        )
+        has_license = any(k == "license" or k.startswith("license.") or k == "copying" for k in rel_map)
         if not has_license:
             msg = "Missing LICENSE file at package root"
             if allow_no_license:
@@ -317,9 +361,9 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
 
 
 def validate_directory(dir_path: Path, rep: Report, allow_no_license: bool) -> None:
-    mf_path = dir_path / "plugin.json"
+    mf_path = dir_path / "app.json"
     if not mf_path.is_file():
-        rep.error(f"plugin.json not found in {dir_path}")
+        rep.error(f"app.json not found in {dir_path}")
         return
     try:
         mf = json.loads(mf_path.read_text(encoding="utf-8-sig"))
@@ -331,18 +375,13 @@ def validate_directory(dir_path: Path, rep: Report, allow_no_license: bool) -> N
         mf,
         rep,
         file_exists_fn=lambda p: (dir_path / Path(p)).is_file(),
+        dir_exists_fn=lambda p: (dir_path / Path(p)).is_dir(),
         read_bytes_fn=lambda p: (dir_path / Path(p)).read_bytes(),
         strict_files=True,
     )
-    has_license = any(
-        (dir_path / cand).is_file() for cand in ("LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING")
-    )
+    has_license = any((dir_path / cand).is_file() for cand in ("LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING"))
     if not has_license:
-        msg = "Missing LICENSE file in plugin directory"
-        if allow_no_license:
-            rep.warn(msg)
-        else:
-            rep.warn(msg + " (required before packing .lpp)")
+        rep.warn("Missing LICENSE file in app directory (required before packing .lpa)")
 
 
 def validate_manifest_file(mf_path: Path, rep: Report) -> None:
@@ -356,35 +395,29 @@ def validate_manifest_file(mf_path: Path, rep: Report) -> None:
         mf,
         rep,
         file_exists_fn=lambda p: (base / Path(p)).is_file(),
+        dir_exists_fn=lambda p: (base / Path(p)).is_dir(),
         read_bytes_fn=lambda p: (base / Path(p)).read_bytes(),
         strict_files=False,
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Validate larp-phone-hub plugin.json or .lpp package"
-    )
-    parser.add_argument("target", help="Path to .lpp file, plugin directory, or plugin.json")
-    parser.add_argument(
-        "--allow-no-license",
-        action="store_true",
-        help="Downgrade missing LICENSE in .lpp from error to warning",
-    )
+    parser = argparse.ArgumentParser(description="Validate LarpPhone app.json or .lpa package")
+    parser.add_argument("target", help="Path to .lpa file, app directory, or app.json")
+    parser.add_argument("--allow-no-license", action="store_true")
     args = parser.parse_args()
 
     target = Path(args.target)
     rep = Report()
-
     if not target.exists():
         print(f"ERROR: target not found: {target}", file=sys.stderr)
         return 2
 
     if target.is_dir():
         validate_directory(target, rep, args.allow_no_license)
-    elif target.suffix.lower() in {".lpp", ".zip"}:
-        validate_lpp_zip(target, rep, args.allow_no_license)
-    elif target.name.lower() == "plugin.json" or target.suffix.lower() == ".json":
+    elif target.suffix.lower() in {".lpa", ".zip"}:
+        validate_lpa_zip(target, rep, args.allow_no_license)
+    elif target.name.lower() == "app.json" or target.suffix.lower() == ".json":
         validate_manifest_file(target, rep)
     else:
         rep.error(f"Unsupported target type: {target}")
