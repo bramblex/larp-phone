@@ -10,6 +10,7 @@ name = "Launcher"
 path = "src/main.rs"
 
 [dependencies]
+larp-phone-protocol = { path = "../larp-phone-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tao = "0.37"

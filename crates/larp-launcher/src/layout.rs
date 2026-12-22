@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use larp_phone_protocol::{
+    LOCALE_AUTO, LOCALE_ZH_CN, normalize_locale_pref, resolve_effective_locale,
+};
 use serde::{Deserialize, Serialize};
 
 pub const GAME_EXE_NAME: &str = "game_scarlett_master.exe";
@@ -28,6 +31,8 @@ pub struct LauncherState {
     pub skip_intro: bool,
     #[serde(default = "default_true")]
     pub enable_phone: bool,
+    #[serde(default = "default_locale")]
+    pub locale: String,
 }
 
 fn default_preset() -> String {
@@ -38,12 +43,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_locale() -> String {
+    LOCALE_AUTO.to_string()
+}
+
 impl Default for LauncherState {
     fn default() -> Self {
         Self {
             last_preset: default_preset(),
             skip_intro: true,
             enable_phone: true,
+            locale: default_locale(),
         }
     }
 }
@@ -55,6 +65,10 @@ impl LauncherState {
         } else {
             "series-s"
         }
+    }
+
+    pub fn normalized_locale_pref(&self) -> &'static str {
+        normalize_locale_pref(&self.locale)
     }
 }
 
@@ -179,20 +193,65 @@ impl RuntimeLayout {
             .unwrap_or_default()
     }
 
-    pub fn write_game_dir(&self, dir: &Path) -> Result<String, String> {
+    pub fn write_game_dir(&self, dir: &Path, locale: &str) -> Result<String, String> {
+        let is_zh = locale == LOCALE_ZH_CN;
         let exe = dir.join(GAME_EXE_NAME);
         if !exe.is_file() {
-            return Err(format!(
-                "所选目录中未找到 {GAME_EXE_NAME}，请选择 GTA VI 游戏本体根目录"
-            ));
+            return Err(if is_zh {
+                format!("所选目录中未找到 {GAME_EXE_NAME}，请选择 GTA VI 游戏本体根目录")
+            } else {
+                format!("{GAME_EXE_NAME} not found in selected folder. Choose the GTA VI root folder.")
+            });
         }
         let clean = dir.to_string_lossy().to_string();
         if let Some(parent) = self.game_dir_file().parent() {
             let _ = fs::create_dir_all(parent);
         }
-        fs::write(self.game_dir_file(), format!("{clean}\r\n"))
-            .map_err(|e| format!("写入 game-dir.txt 失败: {e}"))?;
+        fs::write(self.game_dir_file(), format!("{clean}\r\n")).map_err(|e| {
+            if is_zh {
+                format!("写入 game-dir.txt 失败: {e}")
+            } else {
+                format!("Failed to write game-dir.txt: {e}")
+            }
+        })?;
         Ok(clean)
+    }
+
+    /// Resolves effective UI locale (`"zh-CN"` | `"en-US"`) using:
+    /// Launcher explicit pref -> `larp-phone.json` explicit pref -> `larp` `settings.ini` -> OS language.
+    pub fn resolve_locale(&self, st: &LauncherState) -> &'static str {
+        let pref = st.normalized_locale_pref();
+        if pref != LOCALE_AUTO {
+            return pref;
+        }
+        if let Ok(raw) = fs::read_to_string(&self.phone_config_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(phone_loc) = val.get("locale").and_then(|v| v.as_str()) {
+                    let norm = normalize_locale_pref(phone_loc);
+                    if norm != LOCALE_AUTO {
+                        return norm;
+                    }
+                }
+            }
+        }
+        resolve_effective_locale(LOCALE_AUTO, None, Some(&self.larp_dir))
+    }
+
+    /// Mirrors Launcher locale preference into `larp-phone.json` when it already exists.
+    pub fn sync_locale_to_phone_config(&self, locale_pref: &str) {
+        let norm = normalize_locale_pref(locale_pref);
+        let Ok(raw) = fs::read_to_string(&self.phone_config_path) else {
+            return;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("locale".to_string(), serde_json::Value::String(norm.to_string()));
+            if let Ok(out) = serde_json::to_string_pretty(&val) {
+                let _ = fs::write(&self.phone_config_path, format!("{out}\n"));
+            }
+        }
     }
 
     pub fn is_valid_game_dir(raw: &str) -> bool {

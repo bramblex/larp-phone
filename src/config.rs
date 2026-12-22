@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use larp_phone_protocol::{
-    AppCapabilities, AppProfile, AppRuntime, AppSource, SettingSchemaField, WebAppSpec,
+    AppCapabilities, AppProfile, AppRuntime, AppSource, LOCALE_AUTO, SettingSchemaField,
+    WebAppSpec, normalize_locale_pref, resolve_effective_locale,
 };
 use serde::{Deserialize, Serialize};
 
@@ -207,6 +208,10 @@ pub fn default_theme() -> String {
     "sunset".to_string()
 }
 
+pub fn default_locale() -> String {
+    LOCALE_AUTO.to_string()
+}
+
 pub fn normalize_theme(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "midnight" => "midnight".to_string(),
@@ -263,6 +268,8 @@ pub struct PhoneConfig {
     pub overlay: OverlayConfig,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
     #[serde(default, alias = "prefer_hub_on_open")]
     pub prefer_phone_on_open: bool,
     #[serde(default = "default_active_profile")]
@@ -282,6 +289,7 @@ impl Default for PhoneConfig {
             music: MusicConfig::default(),
             overlay: OverlayConfig::default(),
             theme: default_theme(),
+            locale: default_locale(),
             prefer_phone_on_open: false,
             active_profile: default_active_profile(),
             apps_dir: String::new(),
@@ -337,6 +345,39 @@ impl PhoneConfig {
         normalize_theme(&self.theme)
     }
 
+    pub fn effective_locale_pref(&self) -> &'static str {
+        normalize_locale_pref(&self.locale)
+    }
+
+    /// Best-effort discovery of the companion `larp` runtime directory containing `data\*\settings.ini`.
+    pub fn discover_larp_dir(config_path: &Path) -> Option<PathBuf> {
+        let base = config_base_dir(config_path);
+        if let Some(parent) = base.parent() {
+            // Portable bundle: `<root>\larp-phone\larp-phone.json` -> `<root>\data`
+            if parent.join("data").is_dir() {
+                return Some(parent.to_path_buf());
+            }
+            // Dev workspace: `<root>\runtime\Larp-Phone\larp-phone.json` -> `<root>\runtime\Larp\data`
+            let sibling_larp = parent.join("Larp");
+            if sibling_larp.join("data").is_dir() {
+                return Some(sibling_larp);
+            }
+        }
+        if base.join("data").is_dir() {
+            return Some(base);
+        }
+        None
+    }
+
+    pub fn resolve_effective_locale(
+        &self,
+        config_path: &Path,
+        live_game_locale: Option<&str>,
+    ) -> &'static str {
+        let larp_dir = Self::discover_larp_dir(config_path);
+        resolve_effective_locale(&self.locale, live_game_locale, larp_dir.as_deref())
+    }
+
     pub fn load_or_default(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
@@ -353,6 +394,7 @@ impl PhoneConfig {
             cfg.music.volume = cfg.music.volume.min(100);
             cfg.overlay.sanitize();
             cfg.theme = normalize_theme(&cfg.theme);
+            cfg.locale = normalize_locale_pref(&cfg.locale).to_string();
             return cfg;
         }
         Self::default()

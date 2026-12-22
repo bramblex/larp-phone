@@ -24,7 +24,172 @@ pub const LPST_MAGIC: [u8; 4] = *b"LPST";
 pub const LPST_VERSION: u32 = 1;
 pub const PHONE_PROTOCOL_VERSION: u32 = 1;
 /// Additive host feature flags advertised in `PhoneToAppMessage::Welcome`.
-pub const HOST_FEATURES: &[&str] = &["hud_overlay_v1", "notify_silent_tag", "input_mode_v1"];
+pub const HOST_FEATURES: &[&str] = &[
+    "hud_overlay_v1",
+    "notify_silent_tag",
+    "input_mode_v1",
+    "i18n_v1",
+];
+
+pub const LOCALE_AUTO: &str = "auto";
+pub const LOCALE_ZH_CN: &str = "zh-CN";
+pub const LOCALE_EN_US: &str = "en-US";
+
+/// Normalizes a user locale preference to `"auto"`, `"zh-CN"`, or `"en-US"`.
+pub fn normalize_locale_pref(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("system")
+    {
+        return LOCALE_AUTO;
+    }
+    resolve_ui_locale(trimmed)
+}
+
+/// Maps any BCP-47 / Windows language tag to a supported host UI locale (`"zh-CN"` or `"en-US"`).
+pub fn resolve_ui_locale(tag: &str) -> &'static str {
+    let clean = tag
+        .trim()
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .replace('_', "-");
+    let primary = clean.split('-').next().unwrap_or("");
+    if primary.eq_ignore_ascii_case("zh") {
+        LOCALE_ZH_CN
+    } else {
+        LOCALE_EN_US
+    }
+}
+
+/// Detects the Windows OS preferred UI language via `GetUserPreferredUILanguages`.
+pub fn detect_system_locale() -> &'static str {
+    #[cfg(windows)]
+    {
+        const MUI_LANGUAGE_NAME: u32 = 0x8;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetUserPreferredUILanguages(
+                flags: u32,
+                count: *mut u32,
+                buf: *mut u16,
+                buf_len: *mut u32,
+            ) -> i32;
+        }
+        let mut count = 0u32;
+        let mut len = 0u32;
+        let ok = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut count,
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if ok != 0 && len > 0 && len <= 4096 {
+            let mut buf = vec![0u16; len as usize];
+            let ok2 = unsafe {
+                GetUserPreferredUILanguages(
+                    MUI_LANGUAGE_NAME,
+                    &mut count,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                )
+            };
+            if ok2 != 0 {
+                if let Some(first_nul) = buf.iter().position(|&c| c == 0) {
+                    if first_nul > 0 {
+                        let first = String::from_utf16_lossy(&buf[..first_nul]);
+                        return resolve_ui_locale(&first);
+                    }
+                }
+            }
+        }
+    }
+    LOCALE_EN_US
+}
+
+/// Scans `<larp_dir>\data\*\settings.ini` for an explicit `language = ...` setting under `[picture]`.
+/// Returns `None` if unset or set to `default` / `auto` / `system`.
+pub fn detect_larp_settings_locale(larp_dir: &std::path::Path) -> Option<String> {
+    let data_dir = larp_dir.join("data");
+    let entries = std::fs::read_dir(data_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    for entry in entries.flatten() {
+        let ini_path = entry.path().join("settings.ini");
+        let Ok(raw) = std::fs::read_to_string(&ini_path) else {
+            continue;
+        };
+        if let Some(lang) = parse_larp_settings_language(&raw) {
+            let mtime = std::fs::metadata(&ini_path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+                best = Some((mtime, lang));
+            }
+        }
+    }
+    best.map(|(_, lang)| lang)
+}
+
+fn parse_larp_settings_language(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let clean = line.split([';', '#']).next().unwrap_or("").trim();
+        if clean.is_empty() || clean.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = clean.split_once('=') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case("language") {
+            continue;
+        }
+        let val = v.trim();
+        if val.is_empty()
+            || val.eq_ignore_ascii_case("default")
+            || val.eq_ignore_ascii_case("auto")
+            || val.eq_ignore_ascii_case("system")
+        {
+            return None;
+        }
+        return Some(val.to_string());
+    }
+    None
+}
+
+/// Resolves the effective UI locale (`"zh-CN"` or `"en-US"`) from:
+/// explicit user preference -> live `LPST` game/larp locale -> `LARP_LANGUAGE` env -> `settings.ini` -> Windows OS locale.
+pub fn resolve_effective_locale(
+    pref: &str,
+    live_game_locale: Option<&str>,
+    larp_dir: Option<&std::path::Path>,
+) -> &'static str {
+    let norm = normalize_locale_pref(pref);
+    if norm != LOCALE_AUTO {
+        return norm;
+    }
+    if let Some(live) = live_game_locale.map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_ui_locale(live);
+    }
+    if let Ok(env_lang) = std::env::var("LARP_LANGUAGE") {
+        let trimmed = env_lang.trim();
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("default")
+            && !trimmed.eq_ignore_ascii_case("auto")
+            && !trimmed.eq_ignore_ascii_case("system")
+        {
+            return resolve_ui_locale(trimmed);
+        }
+    }
+    if let Some(dir) = larp_dir {
+        if let Some(ini_lang) = detect_larp_settings_locale(dir) {
+            return resolve_ui_locale(&ini_lang);
+        }
+    }
+    detect_system_locale()
+}
 
 pub const PIXEL_FORMAT_RGBA8: u32 = 0;
 pub const PIXEL_FORMAT_BGRA8: u32 = 1;
@@ -335,9 +500,21 @@ pub struct LpstStatus {
     pub wheel_down_seq: u32,
     /// Last active input device reported by `larp` (`0 = unknown`, `1 = kbm`, `2 = gamepad`, `+44..48`).
     pub last_input_kind: u32,
+    /// Active `larp` display language tag (NUL-padded UTF-8/ASCII, e.g. `"zh-CN"`, `"en"`, `+48..64`).
+    pub game_locale: [u8; 16],
 }
 
 impl LpstStatus {
+    pub fn game_locale_str(&self) -> Option<&str> {
+        let len = self
+            .game_locale
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.game_locale.len());
+        let s = std::str::from_utf8(&self.game_locale[..len]).ok()?.trim();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
     pub fn decode(raw: &[u8]) -> Option<Self> {
         if raw.len() < 36 || raw[0..4] != LPST_MAGIC {
             return None;
@@ -355,6 +532,10 @@ impl LpstStatus {
         } else {
             (0, 0, 0)
         };
+        let mut game_locale = [0u8; 16];
+        if raw.len() >= 64 {
+            game_locale.copy_from_slice(&raw[48..64]);
+        }
         Some(Self {
             rt_hit_seq: u64::from_le_bytes(raw[8..16].try_into().ok()?),
             last_hit_ms: u64::from_le_bytes(raw[16..24].try_into().ok()?),
@@ -364,6 +545,7 @@ impl LpstStatus {
             wheel_up_seq,
             wheel_down_seq,
             last_input_kind,
+            game_locale,
         })
     }
 }
@@ -475,6 +657,8 @@ pub enum PhoneToAppMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_mode: Option<InputDeviceMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         profile_set: Option<String>,
         #[serde(default, alias = "profile", skip_serializing_if = "Option::is_none")]
         settings: Option<serde_json::Value>,
@@ -486,6 +670,9 @@ pub enum PhoneToAppMessage {
     },
     InputMode {
         mode: InputDeviceMode,
+    },
+    Locale {
+        locale: String,
     },
     Lifecycle {
         state: LifecycleState,
@@ -1078,6 +1265,7 @@ mod tests {
             app_id: "demo".into(),
             active: true,
             input_mode: Some(InputDeviceMode::Kbm),
+            locale: Some(LOCALE_ZH_CN.into()),
             profile_set: Some("default".into()),
             settings: Some(serde_json::json!({ "volume": 50 })),
         };
@@ -1085,6 +1273,19 @@ mod tests {
         assert!(encoded.contains(r#""settings":{"volume":50}"#));
         assert!(encoded.contains(r#""host_version":"1.0.0-alpha.1""#));
         assert!(encoded.contains(r#""input_mode":"kbm""#));
+        assert!(encoded.contains(r#""locale":"zh-CN""#));
+        assert!(HOST_FEATURES.contains(&"i18n_v1"));
+
+        let locale_msg = PhoneToAppMessage::Locale {
+            locale: LOCALE_EN_US.into(),
+        };
+        let locale_txt = serde_json::to_string(&locale_msg).unwrap();
+        assert_eq!(locale_txt, r#"{"type":"locale","locale":"en-US"}"#);
+        let parsed_locale: PhoneToAppMessage = serde_json::from_str(&locale_txt).unwrap();
+        assert!(matches!(
+            parsed_locale,
+            PhoneToAppMessage::Locale { ref locale } if locale == LOCALE_EN_US
+        ));
 
         let mode_msg = PhoneToAppMessage::InputMode {
             mode: InputDeviceMode::Kbm,
@@ -1106,9 +1307,29 @@ mod tests {
         lpst[36..40].copy_from_slice(&3u32.to_le_bytes());
         lpst[40..44].copy_from_slice(&7u32.to_le_bytes());
         lpst[44..48].copy_from_slice(&1u32.to_le_bytes());
+        lpst[48..53].copy_from_slice(b"zh-CN");
         let st = LpstStatus::decode(&lpst).expect("decode extended lpst");
         assert_eq!((st.wheel_up_seq, st.wheel_down_seq, st.last_input_kind), (3, 7, 1));
+        assert_eq!(st.game_locale_str(), Some("zh-CN"));
         assert_eq!(InputDeviceMode::from_lpst_kind(st.last_input_kind), Some(InputDeviceMode::Kbm));
+
+        assert_eq!(normalize_locale_pref(""), LOCALE_AUTO);
+        assert_eq!(normalize_locale_pref("auto"), LOCALE_AUTO);
+        assert_eq!(normalize_locale_pref("zh-TW"), LOCALE_ZH_CN);
+        assert_eq!(normalize_locale_pref("en"), LOCALE_EN_US);
+        assert_eq!(resolve_ui_locale("zh-Hans"), LOCALE_ZH_CN);
+        assert_eq!(resolve_ui_locale("de-DE"), LOCALE_EN_US);
+        assert_eq!(resolve_effective_locale("auto", Some("zh-TW"), None), LOCALE_ZH_CN);
+        assert_eq!(resolve_effective_locale("auto", Some("en"), None), LOCALE_EN_US);
+        assert_eq!(resolve_effective_locale("en-US", Some("zh-CN"), None), LOCALE_EN_US);
+        assert_eq!(
+            parse_larp_settings_language("[picture]\n; comment\nlanguage = zh-CN\n"),
+            Some("zh-CN".into())
+        );
+        assert_eq!(
+            parse_larp_settings_language("[picture]\nlanguage = default\n"),
+            None
+        );
 
         let legacy_welcome = r#"{"type":"welcome","protocol_version":1,"app_id":"demo","active":true,"profile":{"volume":30}}"#;
         let parsed: PhoneToAppMessage = serde_json::from_str(legacy_welcome).unwrap();

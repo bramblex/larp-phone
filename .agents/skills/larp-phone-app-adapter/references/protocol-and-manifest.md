@@ -12,6 +12,7 @@ Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bra
 | `LARP_PHONE_FRAME_PIPE` | `\\.\pipe\LarpPhoneFrame` | Single-endpoint multi-instance Named Pipe (`LPH1` + `LPF1`) for all Apps. Omitted in `--mode login`. |
 | `LARP_PHONE_APP_ID` | `my-app` | App ID from `app.json`. |
 | `LARP_PHONE_WIDTH` / `LARP_PHONE_HEIGHT` | `512` / `1024` | Target framebuffer dimensions. |
+| `LARP_PHONE_LOCALE` | `zh-CN` \| `en-US` | Active LarpPhone display locale resolved from game (`larp` F10 / `settings.ini`), user override, or Windows OS UI language. |
 | `LARP_PHONE_APP_DIR` | `...\apps\my-app` | Installed app root directory. |
 | `LARP_PHONE_DATA_DIR` | `...\apps\my-app\data` | **Self-contained writable runtime dir** (preserved across `.lpa` upgrades). |
 | `WEBVIEW2_USER_DATA_FOLDER` | `...\apps\my-app\data\webview2` | Isolates WebView2 cookies/storage and shares them between `phone` and `login` modes. |
@@ -88,10 +89,11 @@ Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; out
 
 ```ts
 window.larpPhoneApp.version        // 1
-window.larpPhoneApp.hostVersion    // e.g. "1.0.0-alpha.1" (populated on Welcome)
-window.larpPhoneApp.features       // readonly string[], e.g. ["hud_overlay_v1", "notify_silent_tag", "input_mode_v1"]
+window.larpPhoneApp.hostVersion    // e.g. "1.0.0-alpha.2" (populated on Welcome)
+window.larpPhoneApp.features       // readonly string[], e.g. ["hud_overlay_v1", "notify_silent_tag", "input_mode_v1", "i18n_v1"]
 window.larpPhoneApp.inputMode      // "gamepad" | "kbm" (auto-tracks active device)
-window.larpPhoneApp.keyHints       // Readonly<{ confirm, back, fn1, fn2, lb, rb, toggle, upDown, leftRight, nav }>
+window.larpPhoneApp.locale         // "zh-CN" | "en-US" (tracks game/larp F10 language, user override, or OS language)
+window.larpPhoneApp.keyHints       // Readonly<{ confirm, back, fn1, fn2, lb, rb, toggle, upDown, leftRight, nav }> (localized to locale)
 window.larpPhoneApp.appId          // string
 window.larpPhoneApp.origin         // "http://<app_id>.larpphone.local" or remote origin
 window.larpPhoneApp.width / height // 512 / 1024
@@ -102,8 +104,9 @@ window.larpPhoneApp.profile        // Readonly<Record<string, unknown>>
 
 const unsub1 = window.larpPhoneApp.onInput(({ key, phase, repeat }) => {});
 const unsub2 = window.larpPhoneApp.onInputMode((mode, keyHints) => {}); // "gamepad" | "kbm"
-const unsub3 = window.larpPhoneApp.onLifecycle((state) => {}); // "focus"|"blur"|"suspend"|"terminate"
-const unsub4 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
+const unsub3 = window.larpPhoneApp.onLocale((locale, keyHints) => {});  // "zh-CN" | "en-US"
+const unsub4 = window.larpPhoneApp.onLifecycle((state) => {}); // "focus"|"blur"|"suspend"|"terminate"
+const unsub5 = window.larpPhoneApp.onProfile((settings, profileSet) => {});
 
 window.larpPhoneApp.exit(reason?: string);
 window.larpPhoneApp.toast(text: string, durationMs?: number);
@@ -153,6 +156,7 @@ All apps (WebApps via `webapp-host` and explicit Native apps) use two physically
 ### Control Plane (`LARP_PHONE_CTRL_PIPE`, NDJSON)
 - **Forward compatibility**: Both host and apps **MUST ignore unknown `type` values and unknown JSON fields**. Future additive host capabilities are advertised in `welcome.features` (alongside `welcome.host_version`, `welcome.input_mode`, and `welcome.settings`) without bumping `protocol_version: 1`.
 - **Live input mode (`input_mode_v1`)**: `welcome.input_mode` carries the initial device family (`"gamepad"` or `"kbm"`), and LarpPhone pushes `{"type":"input_mode","mode":"gamepad"|"kbm"}` whenever the player switches between controller and PC keyboard/mouse so apps can swap button prompts live.
+- **Live language parameter (`i18n_v1`)**: `welcome.locale` carries the initial resolved locale (`"zh-CN"` or `"en-US"`), `LARP_PHONE_LOCALE` is injected into app processes at launch, and LarpPhone pushes `{"type":"locale","locale":"zh-CN"|"en-US"}` whenever the player changes language in the game (F10 menu), Phone Settings, or Manager. Apps implement their own localization on top of this parameter.
 - **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`. PC KBM default mapping: `↑↓←→` / Mouse Wheel (`up`/`down`), `Enter` / `LMB` (`confirm`), `Backspace` / `RMB` (`back`), `R` (`fn1`), `F` (`fn2`), `Q` / `Mouse4` (`lb`), `E` / `Mouse5` (`rb`), `C` / `MMB` (`R3` system toggle + hold ≥ 550 ms force-exit).
 - **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
 

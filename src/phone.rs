@@ -8,9 +8,20 @@ use larp_phone_protocol::shm::{HudShmWriter, StatusReader};
 use larp_phone_protocol::{
     AppCapabilities, AppProfile, AppRuntime, AppToPhoneMessage, AudioFocusAction,
     DEFAULT_CTRL_PIPE, DEFAULT_HEIGHT, DEFAULT_HUD_SHM, DEFAULT_STATUS_SHM, DEFAULT_WIDTH,
-    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HudAnchor, HudOverlayPacket, HudPriority, LifecycleState,
-    LogicalKey, PHONE_PROTOCOL_VERSION, PhoneToAppMessage, parse_hex_rgb,
+    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HudAnchor, HudOverlayPacket, HudPriority, LOCALE_AUTO,
+    LOCALE_EN_US, LOCALE_ZH_CN, LifecycleState, LogicalKey, PHONE_PROTOCOL_VERSION,
+    PhoneToAppMessage, normalize_locale_pref, parse_hex_rgb,
 };
+
+#[inline]
+fn is_zh(locale: &str) -> bool {
+    locale == LOCALE_ZH_CN
+}
+
+#[inline]
+fn tr(locale: &str, zh: &'static str, en: &'static str) -> &'static str {
+    if is_zh(locale) { zh } else { en }
+}
 use larp_webview::OsWebViewHandle;
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
@@ -244,6 +255,9 @@ pub struct PhoneStatusSnapshot {
     pub ctrl_pipe: String,
     pub frame_pipe: String,
     pub connected_apps: Vec<String>,
+    pub locale: String,
+    pub locale_pref: String,
+    pub game_locale: Option<String>,
     pub music: MusicSnapshot,
 }
 
@@ -351,7 +365,7 @@ impl Default for SettingsUiState {
 }
 
 const OVERLAY_SETTINGS_COUNT: usize = 7;
-const SYSTEM_TAB_SETTINGS_COUNT: usize = 4;
+const SYSTEM_TAB_SETTINGS_COUNT: usize = 5;
 
 #[derive(Clone, Debug)]
 struct ActiveHudNotification {
@@ -394,6 +408,18 @@ impl PhoneShared {
         let mut snap = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         snap.music = self.music.snapshot();
         snap
+    }
+
+    pub fn effective_locale(&self) -> &'static str {
+        let st = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if st.locale == LOCALE_ZH_CN {
+            LOCALE_ZH_CN
+        } else if st.locale == LOCALE_EN_US {
+            LOCALE_EN_US
+        } else {
+            let cfg = self.snapshot_config();
+            cfg.resolve_effective_locale(&self.config_path, st.game_locale.as_deref())
+        }
     }
 }
 
@@ -460,6 +486,10 @@ pub fn run_phone_loop(
         PhoneState::Closed
     };
     let mut prefer_phone_on_open = shared.snapshot_config().prefer_phone_on_open;
+    let mut live_game_locale: Option<String> = shared.snapshot_status().game_locale;
+    let mut active_locale: &'static str = shared
+        .snapshot_config()
+        .resolve_effective_locale(&shared.config_path, live_game_locale.as_deref());
     let mut view = HomeView::Desktop;
     let mut music_tab = MusicTab::Player;
     let mut music_settings_focus: usize = 0;
@@ -567,10 +597,23 @@ pub fn run_phone_loop(
                     new_cfg.music.volume = new_cfg.music.volume.min(100);
                     new_cfg.overlay.sanitize();
                     new_cfg.theme = crate::config::normalize_theme(&new_cfg.theme);
+                    new_cfg.locale = normalize_locale_pref(&new_cfg.locale).to_string();
                     prefer_phone_on_open = new_cfg.prefer_phone_on_open;
+                    let next_locale = new_cfg.resolve_effective_locale(
+                        &shared.config_path,
+                        live_game_locale.as_deref(),
+                    );
                     shared.music.reload_config(&new_cfg.music);
                     let _ = new_cfg.save(&shared.config_path);
                     *shared.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
+                    if next_locale != active_locale {
+                        active_locale = next_locale;
+                        for (_, a) in live_apps.iter() {
+                            let _ = a.tx.send(PhoneToAppMessage::Locale {
+                                locale: active_locale.to_string(),
+                            });
+                        }
+                    }
                     last_hud_packet = None;
                     resolved_cache = refresh_resolved_and_sync(
                         &shared,
@@ -583,7 +626,11 @@ pub fn run_phone_loop(
                         true,
                     );
                     sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
-                    show_toast(&mut toast, "配置已保存并热加载".into(), 1400);
+                    show_toast(
+                        &mut toast,
+                        tr(active_locale, "配置已保存并热加载", "Settings saved & applied").into(),
+                        1400,
+                    );
                 }
                 PhoneCommand::UpdateAppProfile { app_id, profile } => {
                     let cfg = shared.snapshot_config();
@@ -601,7 +648,15 @@ pub fn run_phone_loop(
                             true,
                         );
                         sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
-                        show_toast(&mut toast, format!("应用 {} 设置已热更新", app_id), 1400);
+                        show_toast(
+                            &mut toast,
+                            if is_zh(active_locale) {
+                                format!("应用 {} 设置已热更新", app_id)
+                            } else {
+                                format!("{} settings updated", app_id)
+                            },
+                            1400,
+                        );
                     }
                 }
                 PhoneCommand::SwitchProfileSet(new_set) => {
@@ -623,7 +678,15 @@ pub fn run_phone_loop(
                             true,
                         );
                         sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
-                        show_toast(&mut toast, format!("已切换场景 Profile: {}", clean_set), 1500);
+                        show_toast(
+                            &mut toast,
+                            if is_zh(active_locale) {
+                                format!("已切换场景 Profile: {}", clean_set)
+                            } else {
+                                format!("Switched profile: {}", clean_set)
+                            },
+                            1500,
+                        );
                     }
                 }
                 PhoneCommand::RescanApps => {
@@ -644,7 +707,15 @@ pub fn run_phone_loop(
                         &cfg.effective_active_profile(),
                     );
                     sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
-                    show_toast(&mut toast, format!("已刷新应用列表 ({} 个)", resolved_cache.len()), 1300);
+                    show_toast(
+                        &mut toast,
+                        if is_zh(active_locale) {
+                            format!("已刷新应用列表 ({} 个)", resolved_cache.len())
+                        } else {
+                            format!("Apps rescanned ({})", resolved_cache.len())
+                        },
+                        1300,
+                    );
                 }
                 PhoneCommand::AppsReordered => {
                     resolved_cache = refresh_resolved_and_sync(
@@ -663,7 +734,11 @@ pub fn run_phone_loop(
                         &cfg.resolve_profiles_dir(&shared.config_path),
                         &cfg.effective_active_profile(),
                     );
-                    show_toast(&mut toast, "桌面应用排序已更新".into(), 1300);
+                    show_toast(
+                        &mut toast,
+                        tr(active_locale, "桌面应用排序已更新", "App order updated").into(),
+                        1300,
+                    );
                 }
                 PhoneCommand::AppConnected {
                     app_id,
@@ -718,6 +793,7 @@ pub fn run_phone_loop(
                         app_id: app_id.clone(),
                         active: is_active,
                         input_mode: Some(poller.input_mode()),
+                        locale: Some(active_locale.to_string()),
                         profile_set: Some(active_set),
                         settings: Some(effective_settings),
                     });
@@ -852,7 +928,15 @@ pub fn run_phone_loop(
                         poller.reset_hold();
                         state = PhoneState::PhoneHome;
                         view = HomeView::Desktop;
-                        show_toast(&mut toast, format!("应用 {} 已断开，已返回桌面", app_id), 1800);
+                        show_toast(
+                            &mut toast,
+                            if is_zh(active_locale) {
+                                format!("应用 {} 已断开，已返回桌面", app_id)
+                            } else {
+                                format!("{} disconnected, returned home", app_id)
+                            },
+                            1800,
+                        );
                     }
                 }
                 PhoneCommand::WebForceEnterPhone => {
@@ -905,6 +989,7 @@ pub fn run_phone_loop(
                         launch_app(
                             &entry,
                             &opts.ctrl_pipe,
+                            active_locale,
                             &mut state,
                             &mut active_app_id,
                             &frame_coord,
@@ -926,8 +1011,16 @@ pub fn run_phone_loop(
                 }
                 PhoneCommand::WebOpenLogin(app_id) => {
                     if let Some(entry) = resolved_cache.iter().find(|a| a.id == app_id).cloned() {
-                        spawn_app_login_window(&entry, &opts.ctrl_pipe, &spawned);
-                        show_toast(&mut toast, format!("已打开 {} 登录/设置窗口", entry.name), 1600);
+                        spawn_app_login_window(&entry, &opts.ctrl_pipe, active_locale, &spawned);
+                        show_toast(
+                            &mut toast,
+                            if is_zh(active_locale) {
+                                format!("已打开 {} 登录/设置窗口", entry.name)
+                            } else {
+                                format!("Opened {} login/settings window", entry.name)
+                            },
+                            1600,
+                        );
                     }
                 }
                 PhoneCommand::PushNotification {
@@ -990,7 +1083,15 @@ pub fn run_phone_loop(
                 if state == PhoneState::AppActive {
                     state = PhoneState::PhoneHome;
                     view = HomeView::Desktop;
-                    show_toast(&mut toast, format!("应用 {} 已退出", id), 1600);
+                    show_toast(
+                        &mut toast,
+                        if is_zh(active_locale) {
+                            format!("应用 {} 已退出", id)
+                        } else {
+                            format!("App {} exited", id)
+                        },
+                        1600,
+                    );
                 }
             }
         }
@@ -1004,6 +1105,23 @@ pub fn run_phone_loop(
             lpst_wheel_up = Some(st.wheel_up_seq);
             lpst_wheel_down = Some(st.wheel_down_seq);
             lpst_input_kind = st.last_input_kind;
+            if let Some(game_loc) = st.game_locale_str() {
+                if live_game_locale.as_deref() != Some(game_loc) {
+                    live_game_locale = Some(game_loc.to_string());
+                    let next_loc = shared
+                        .snapshot_config()
+                        .resolve_effective_locale(&shared.config_path, live_game_locale.as_deref());
+                    if next_loc != active_locale {
+                        active_locale = next_loc;
+                        last_hud_packet = None;
+                        for (_, a) in live_apps.iter() {
+                            let _ = a.tx.send(PhoneToAppMessage::Locale {
+                                locale: active_locale.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         if !opts.always_open {
             match status_sample {
@@ -1105,7 +1223,11 @@ pub fn run_phone_loop(
                         &shared.music,
                         &mut poller,
                     );
-                    show_toast(&mut toast, "已强制返回 LarpPhone 桌面".into(), 1500);
+                    show_toast(
+                        &mut toast,
+                        tr(active_locale, "已强制返回 LarpPhone 桌面", "Returned to LarpPhone Home").into(),
+                        1500,
+                    );
                 }
                 InputAction::Key { key, phase, from_wheel } => match state {
                     PhoneState::AppActive => {
@@ -1126,7 +1248,7 @@ pub fn run_phone_loop(
                         if phase == KeyPhase::Release {
                             continue;
                         }
-                        let tiles = build_home_tiles(&resolved_cache);
+                        let tiles = build_home_tiles(&resolved_cache, active_locale);
                         match view {
                             HomeView::Desktop => {
                                 if from_wheel && !tiles.is_empty() {
@@ -1141,6 +1263,7 @@ pub fn run_phone_loop(
                                 let launched_id = handle_desktop_key(
                                     key,
                                     &opts.ctrl_pipe,
+                                    active_locale,
                                     &resolved_cache,
                                     &tiles,
                                     &mut home_focus,
@@ -1176,6 +1299,7 @@ pub fn run_phone_loop(
                                     &mut music_tab,
                                     &mut music_settings_focus,
                                     &shared,
+                                    active_locale,
                                     &mut toast,
                                 ) {
                                     last_hud_packet = None;
@@ -1187,6 +1311,8 @@ pub fn run_phone_loop(
                                     &mut view,
                                     &mut settings_ui,
                                     &mut prefer_phone_on_open,
+                                    &mut active_locale,
+                                    live_game_locale.as_deref(),
                                     &shared,
                                     &mut resolved_cache,
                                     &mut live_apps,
@@ -1237,7 +1363,7 @@ pub fn run_phone_loop(
             PhoneState::PhoneHome => {
                 os_webview.set_capture_active(true);
                 if now.saturating_duration_since(last_ui_push) >= Duration::from_millis(50) {
-                    let tiles = build_home_tiles(&resolved_cache);
+                    let tiles = build_home_tiles(&resolved_cache, active_locale);
                     if !tiles.is_empty() && home_focus >= tiles.len() {
                         home_focus = tiles.len() - 1;
                     }
@@ -1250,7 +1376,14 @@ pub fn run_phone_loop(
                         &active_prof,
                     );
                     let settings_dto = if view == HomeView::Settings {
-                        build_settings_dto(&cfg, &profile_sets, &resolved_cache, &settings_ui)
+                        build_settings_dto(
+                            &cfg,
+                            &profile_sets,
+                            &resolved_cache,
+                            &settings_ui,
+                            active_locale,
+                            live_game_locale.as_deref(),
+                        )
                     } else {
                         serde_json::Value::Null
                     };
@@ -1261,6 +1394,9 @@ pub fn run_phone_loop(
                             HomeView::Settings => "settings",
                         },
                         "theme": cfg.effective_theme(),
+                        "locale": active_locale,
+                        "locale_pref": cfg.effective_locale_pref(),
+                        "game_locale": live_game_locale,
                         "clock": current_clock_hhmm(),
                         "active_profile": active_prof,
                         "tiles": tiles,
@@ -1308,6 +1444,7 @@ pub fn run_phone_loop(
                         if now.saturating_duration_since(last_ui_push) >= Duration::from_millis(40) {
                             let ov_payload = serde_json::json!({
                                 "screen": "overlay",
+                                "locale": active_locale,
                                 "toast": toast_text,
                                 "hold_progress": hold_prog,
                                 "hold_exit_uses_r3": hold_uses_r3,
@@ -1345,13 +1482,14 @@ pub fn run_phone_loop(
                             .map(|e| !e.icon_path.trim().is_empty() && Path::new(&e.icon_path).is_file())
                             .unwrap_or(false);
                         let status_line = if live_apps.contains_key(app_id) {
-                            "应用已连接，等待画面..."
+                            tr(active_locale, "应用已连接，等待画面...", "Connected, waiting for video...")
                         } else {
-                            "正在启动应用..."
+                            tr(active_locale, "正在启动应用...", "Launching app...")
                         };
                         let ld_payload = serde_json::json!({
                             "screen": "loading",
                             "theme": shared.snapshot_config().effective_theme(),
+                            "locale": active_locale,
                             "clock": current_clock_hhmm(),
                             "music_playing": shared.music.snapshot().playing,
                             "loading_id": app_id,
@@ -1402,6 +1540,7 @@ pub fn run_phone_loop(
                     &music_snap,
                     phone_open,
                     live_preview,
+                    active_locale,
                 );
                 let changed = match &last_hud_packet {
                     Some(prev) => {
@@ -1453,6 +1592,9 @@ pub fn run_phone_loop(
                 st.profile_sets = profile_sets;
                 st.connected_apps = live_apps.keys().cloned().collect();
                 st.connected_apps.sort();
+                st.locale = active_locale.to_string();
+                st.locale_pref = cfg.effective_locale_pref().to_string();
+                st.game_locale = live_game_locale.clone();
             }
             last_status_sync = now;
         }
@@ -1507,7 +1649,8 @@ fn refresh_resolved_and_sync(
             && !live_apps.contains_key(&ra.id)
             && !spawned.contains_key(&ra.id)
         {
-            spawn_app_process(ra, ctrl_pipe, frame_pipe, spawned);
+            let eff_locale = shared.effective_locale();
+            spawn_app_process(ra, ctrl_pipe, frame_pipe, eff_locale, spawned);
         }
     }
     resolved
@@ -1631,6 +1774,7 @@ fn exit_active_app_to_home(
 fn launch_app(
     entry: &ResolvedApp,
     ctrl_pipe: &str,
+    locale: &str,
     state: &mut PhoneState,
     active_app_id: &mut Option<String>,
     frame_coord: &FramePipeCoordinator,
@@ -1651,7 +1795,7 @@ fn launch_app(
         return;
     }
     if !entry.launch_cmd.trim().is_empty() && !spawned.contains_key(&entry.id) {
-        spawn_app_process(entry, ctrl_pipe, frame_coord.pipe_name(), spawned);
+        spawn_app_process(entry, ctrl_pipe, frame_coord.pipe_name(), locale, spawned);
     }
 }
 
@@ -1659,6 +1803,7 @@ fn spawn_app_process(
     entry: &ResolvedApp,
     ctrl_pipe: &str,
     frame_pipe: &str,
+    locale: &str,
     spawned: &mut AppProcessManager,
 ) {
     let raw_cmd = entry.launch_cmd.trim();
@@ -1684,7 +1829,8 @@ fn spawn_app_process(
         .env("LARP_PHONE_FRAME_PIPE", frame_pipe)
         .env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
-        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string())
+        .env("LARP_PHONE_LOCALE", locale);
     inject_app_runtime_env(&mut cmd, entry);
 
     #[cfg(windows)]
@@ -1702,7 +1848,7 @@ fn spawn_app_process(
     }
 }
 
-pub fn spawn_app_login_window_standalone(entry: &ResolvedApp, ctrl_pipe: &str) {
+pub fn spawn_app_login_window_standalone(entry: &ResolvedApp, ctrl_pipe: &str, locale: &str) {
     let raw_cmd = entry.launch_cmd.trim();
     if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
         return;
@@ -1715,12 +1861,18 @@ pub fn spawn_app_login_window_standalone(entry: &ResolvedApp, ctrl_pipe: &str) {
     cmd.env("LARP_PHONE_CTRL_PIPE", ctrl_pipe)
         .env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
-        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string())
+        .env("LARP_PHONE_LOCALE", locale);
     inject_app_runtime_env(&mut cmd, entry);
     let _ = cmd.spawn();
 }
 
-fn spawn_app_login_window(entry: &ResolvedApp, ctrl_pipe: &str, spawned: &AppProcessManager) {
+fn spawn_app_login_window(
+    entry: &ResolvedApp,
+    ctrl_pipe: &str,
+    locale: &str,
+    spawned: &AppProcessManager,
+) {
     let raw_cmd = entry.launch_cmd.trim();
     if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
         return;
@@ -1733,7 +1885,8 @@ fn spawn_app_login_window(entry: &ResolvedApp, ctrl_pipe: &str, spawned: &AppPro
     cmd.env("LARP_PHONE_CTRL_PIPE", ctrl_pipe)
         .env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
-        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string())
+        .env("LARP_PHONE_LOCALE", locale);
     inject_app_runtime_env(&mut cmd, entry);
 
     if let Ok(child) = cmd.spawn() {
@@ -1783,6 +1936,7 @@ fn inject_app_runtime_env(cmd: &mut Command, entry: &ResolvedApp) {
 fn handle_desktop_key(
     key: LogicalKey,
     ctrl_pipe: &str,
+    locale: &str,
     resolved: &[ResolvedApp],
     tiles: &[OsTileDto],
     focus: &mut usize,
@@ -1816,6 +1970,7 @@ fn handle_desktop_key(
                     launch_app(
                         entry,
                         ctrl_pipe,
+                        locale,
                         state,
                         active_app_id,
                         frame_coord,
@@ -1867,6 +2022,7 @@ fn handle_music_key(
     tab: &mut MusicTab,
     settings_focus: &mut usize,
     shared: &PhoneShared,
+    locale: &str,
     toast: &mut Option<(String, Instant)>,
 ) -> bool {
     match key {
@@ -1934,10 +2090,11 @@ fn handle_music_key(
                     };
                     *toast = Some((
                         if next_val {
-                            "已开启游戏内顶部歌词".to_string()
+                            tr(locale, "已开启游戏内顶部歌词", "In-game lyric bar enabled")
                         } else {
-                            "已关闭游戏内顶部歌词".to_string()
-                        },
+                            tr(locale, "已关闭游戏内顶部歌词", "In-game lyric bar disabled")
+                        }
+                        .to_string(),
                         Instant::now() + Duration::from_millis(1400),
                     ));
                     true
@@ -1966,7 +2123,7 @@ fn handle_music_key(
                     if key == LogicalKey::Confirm {
                         shared.music.rescan();
                         *toast = Some((
-                            "已重新扫描本地曲库".to_string(),
+                            tr(locale, "已重新扫描本地曲库", "Music library rescanned").to_string(),
                             Instant::now() + Duration::from_millis(1500),
                         ));
                     }
@@ -1985,6 +2142,7 @@ fn build_hud_packet(
     music: &MusicSnapshot,
     phone_open: bool,
     live_preview: bool,
+    locale: &str,
 ) -> HudOverlayPacket {
     let anchor = HudAnchor::from_str_lossy(&ov.anchor);
     let scale_pct = ov.scale_pct.clamp(50, 250);
@@ -2071,7 +2229,12 @@ fn build_hud_packet(
             offset_y,
             accent_rgb: 0x00ff_2e93,
             tag: "♫".to_string(),
-            line1: "LarpPhone 胶囊位置与大小预览".to_string(),
+            line1: tr(
+                locale,
+                "LarpPhone 胶囊位置与大小预览",
+                "LarpPhone HUD Position & Scale Preview",
+            )
+            .to_string(),
             line2: String::new(),
         };
     }
@@ -2122,6 +2285,8 @@ fn build_settings_dto(
     profile_sets: &[String],
     resolved: &[ResolvedApp],
     ui: &SettingsUiState,
+    locale: &str,
+    game_locale: Option<&str>,
 ) -> serde_json::Value {
     let app_detail = ui.app_detail_id.as_deref().and_then(|id| {
         let app = resolved.iter().find(|a| a.id == id)?;
@@ -2169,6 +2334,9 @@ fn build_settings_dto(
         "focus": ui.focus,
         "overlay": cfg.overlay,
         "theme": cfg.effective_theme(),
+        "locale": locale,
+        "locale_pref": cfg.effective_locale_pref(),
+        "game_locale": game_locale,
         "prefer_phone_on_open": cfg.prefer_phone_on_open,
         "active_profile": cfg.effective_active_profile(),
         "profile_count": profile_sets.len(),
@@ -2183,6 +2351,8 @@ fn handle_settings_key(
     view: &mut HomeView,
     ui: &mut SettingsUiState,
     prefer_phone_on_open: &mut bool,
+    active_locale: &mut &'static str,
+    live_game_locale: Option<&str>,
     shared: &PhoneShared,
     resolved_cache: &mut Vec<ResolvedApp>,
     live_apps: &mut HashMap<String, LiveApp>,
@@ -2319,11 +2489,25 @@ fn handle_settings_key(
                     let m = match ui.focus {
                         0 => {
                             cfg.overlay.enabled = !cfg.overlay.enabled;
-                            Some(if cfg.overlay.enabled { "已开启游戏内 Overlay" } else { "已关闭游戏内 Overlay" }.to_string())
+                            Some(
+                                if cfg.overlay.enabled {
+                                    tr(*active_locale, "已开启游戏内 Overlay", "In-game overlay enabled")
+                                } else {
+                                    tr(*active_locale, "已关闭游戏内 Overlay", "In-game overlay disabled")
+                                }
+                                .to_string(),
+                            )
                         }
                         1 => {
                             cfg.overlay.show_notifications = !cfg.overlay.show_notifications;
-                            Some(if cfg.overlay.show_notifications { "已开启 App 通知弹窗" } else { "已开启勿扰（暂停弹窗）" }.to_string())
+                            Some(
+                                if cfg.overlay.show_notifications {
+                                    tr(*active_locale, "已开启 App 通知弹窗", "App notifications enabled")
+                                } else {
+                                    tr(*active_locale, "已开启勿扰（暂停弹窗）", "Do Not Disturb enabled")
+                                }
+                                .to_string(),
+                            )
                         }
                         2 => {
                             const ANCHORS: [HudAnchor; 6] = [
@@ -2366,7 +2550,10 @@ fn handle_settings_key(
                                 cfg.overlay.offset_x = 0;
                                 cfg.overlay.offset_y = 16;
                                 cfg.overlay.scale_pct = 100;
-                                Some("胶囊位置与大小已重置默认".to_string())
+                                Some(
+                                    tr(*active_locale, "胶囊位置与大小已重置默认", "HUD position & scale reset")
+                                        .to_string(),
+                                )
                             } else {
                                 None
                             }
@@ -2407,14 +2594,37 @@ fn handle_settings_key(
                         let _ = cfg.save(&shared.config_path);
                         false
                     }
-                    // 1: Prefer LarpPhone on raise
+                    // 1: Display language (`auto` -> `zh-CN` -> `en-US`)
                     1 => {
+                        const LOCALES: [&str; 3] = [LOCALE_AUTO, LOCALE_ZH_CN, LOCALE_EN_US];
+                        let next_eff = {
+                            let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+                            let cur = cfg.effective_locale_pref();
+                            let idx = LOCALES.iter().position(|&l| l == cur).unwrap_or(0);
+                            let next = LOCALES[((idx as isize + dir).rem_euclid(LOCALES.len() as isize)) as usize];
+                            cfg.locale = next.to_string();
+                            let _ = cfg.save(&shared.config_path);
+                            cfg.resolve_effective_locale(&shared.config_path, live_game_locale)
+                        };
+                        if next_eff != *active_locale {
+                            *active_locale = next_eff;
+                            for (_, a) in live_apps.iter() {
+                                let _ = a.tx.send(PhoneToAppMessage::Locale {
+                                    locale: (*active_locale).to_string(),
+                                });
+                            }
+                            return true;
+                        }
+                        false
+                    }
+                    // 2: Prefer LarpPhone on raise
+                    2 => {
                         let next = !*prefer_phone_on_open;
                         set_prefer_phone_on_open(shared, prefer_phone_on_open, next);
                         false
                     }
-                    // 2: Switch profile set
-                    2 => {
+                    // 3: Switch profile set
+                    3 => {
                         let cfg_snap = shared.snapshot_config();
                         let pdir = cfg_snap.resolve_profiles_dir(&shared.config_path);
                         let cur = cfg_snap.effective_active_profile();
@@ -2438,14 +2648,18 @@ fn handle_settings_key(
                                 true,
                             );
                             *toast = Some((
-                                format!("已切换配置集: {}", next_set),
+                                if is_zh(*active_locale) {
+                                    format!("已切换配置集: {}", next_set)
+                                } else {
+                                    format!("Profile switched: {}", next_set)
+                                },
                                 Instant::now() + Duration::from_millis(1400),
                             ));
                         }
                         false
                     }
-                    // 3: Clear all unread badges
-                    3 => {
+                    // 4: Clear all unread badges
+                    4 => {
                         if key == LogicalKey::Confirm {
                             unread_badges.clear();
                             *resolved_cache = refresh_resolved_and_sync(
@@ -2458,7 +2672,11 @@ fn handle_settings_key(
                                 frame_pipe,
                                 false,
                             );
-                            *toast = Some(("已清空全部未读通知红点".to_string(), Instant::now() + Duration::from_millis(1400)));
+                            *toast = Some((
+                                tr(*active_locale, "已清空全部未读通知红点", "All unread badges cleared")
+                                    .to_string(),
+                                Instant::now() + Duration::from_millis(1400),
+                            ));
                         }
                         false
                     }
@@ -2493,13 +2711,21 @@ fn handle_settings_key(
                             true,
                         );
                         *toast = Some((
-                            format!("已重新扫描应用 ({} 个)", resolved_cache.len()),
+                            if is_zh(*active_locale) {
+                                format!("已重新扫描应用 ({} 个)", resolved_cache.len())
+                            } else {
+                                format!("Apps rescanned ({})", resolved_cache.len())
+                            },
                             Instant::now() + Duration::from_millis(1400),
                         ));
                     } else if let Some(app) = resolved_cache.get(ui.focus) {
                         if quick_editable_fields(app).is_empty() {
                             *toast = Some((
-                                format!("{} 暂无手机内可调参数", app.name),
+                                if is_zh(*active_locale) {
+                                    format!("{} 暂无手机内可调参数", app.name)
+                                } else {
+                                    format!("{} has no in-phone settings", app.name)
+                                },
                                 Instant::now() + Duration::from_millis(1400),
                             ));
                         } else {
@@ -2535,12 +2761,20 @@ fn handle_settings_key(
                                 false,
                             );
                             *toast = Some((
-                                format!("已结束 {} 后台进程", app.name),
+                                if is_zh(*active_locale) {
+                                    format!("已结束 {} 后台进程", app.name)
+                                } else {
+                                    format!("Stopped {} background process", app.name)
+                                },
                                 Instant::now() + Duration::from_millis(1500),
                             ));
                         } else {
                             *toast = Some((
-                                format!("{} 当前未在运行", app.name),
+                                if is_zh(*active_locale) {
+                                    format!("{} 当前未在运行", app.name)
+                                } else {
+                                    format!("{} is not running", app.name)
+                                },
                                 Instant::now() + Duration::from_millis(1200),
                             ));
                         }
@@ -2553,11 +2787,11 @@ fn handle_settings_key(
     }
 }
 
-fn build_home_tiles(resolved: &[ResolvedApp]) -> Vec<OsTileDto> {
+fn build_home_tiles(resolved: &[ResolvedApp], locale: &str) -> Vec<OsTileDto> {
     let mut tiles = vec![OsTileDto {
         id: "music".into(),
-        name: "音乐".into(),
-        subtitle: "本地后台播放".into(),
+        name: tr(locale, "音乐", "Music").into(),
+        subtitle: tr(locale, "本地后台播放", "Local Playback").into(),
         accent: "#ff2e93".into(),
         runtime: AppRuntime::Webapp,
         has_icon: false,
@@ -2585,8 +2819,8 @@ fn build_home_tiles(resolved: &[ResolvedApp]) -> Vec<OsTileDto> {
     }
     tiles.push(OsTileDto {
         id: "settings".into(),
-        name: "设置".into(),
-        subtitle: "LarpPhone 设置".into(),
+        name: tr(locale, "设置", "Settings").into(),
+        subtitle: tr(locale, "LarpPhone 设置", "LarpPhone Settings").into(),
         accent: "#64748b".into(),
         runtime: AppRuntime::Webapp,
         has_icon: false,

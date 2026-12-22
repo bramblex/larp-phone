@@ -6,40 +6,80 @@
   const boot = window.__LARP_PHONE_APP_BOOT__ || {};
   const inputListeners = new Set();
   const inputModeListeners = new Set();
+  const localeListeners = new Set();
   const lifecycleListeners = new Set();
   const profileListeners = new Set();
 
-  const KEY_HINTS = Object.freeze({
-    gamepad: Object.freeze({
-      confirm: 'A',
-      back: 'B',
-      fn1: 'X',
-      fn2: 'Y',
-      lb: 'LB',
-      rb: 'RB',
-      toggle: 'R3',
-      upDown: '↑↓',
-      leftRight: '←→',
-      nav: '方向键',
+  function normalizeLocale(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    return s.startsWith('zh') ? 'zh-CN' : 'en-US';
+  }
+
+  const KEY_HINTS_BY_LOCALE = Object.freeze({
+    'zh-CN': Object.freeze({
+      gamepad: Object.freeze({
+        confirm: 'A',
+        back: 'B',
+        fn1: 'X',
+        fn2: 'Y',
+        lb: 'LB',
+        rb: 'RB',
+        toggle: 'R3',
+        upDown: '↑↓',
+        leftRight: '←→',
+        nav: '方向键',
+      }),
+      kbm: Object.freeze({
+        confirm: '左键/Enter',
+        back: '右键/Back',
+        fn1: 'R',
+        fn2: 'F',
+        lb: 'Q',
+        rb: 'E',
+        toggle: '中键/C',
+        upDown: '滚轮/↑↓',
+        leftRight: '←→',
+        nav: '滚轮/方向键',
+      }),
     }),
-    kbm: Object.freeze({
-      confirm: '左键/Enter',
-      back: '右键/Back',
-      fn1: 'R',
-      fn2: 'F',
-      lb: 'Q',
-      rb: 'E',
-      toggle: '中键/C',
-      upDown: '滚轮/↑↓',
-      leftRight: '←→',
-      nav: '滚轮/方向键',
+    'en-US': Object.freeze({
+      gamepad: Object.freeze({
+        confirm: 'A',
+        back: 'B',
+        fn1: 'X',
+        fn2: 'Y',
+        lb: 'LB',
+        rb: 'RB',
+        toggle: 'R3',
+        upDown: '↑↓',
+        leftRight: '←→',
+        nav: 'D-Pad',
+      }),
+      kbm: Object.freeze({
+        confirm: 'LMB/Enter',
+        back: 'RMB/Back',
+        fn1: 'R',
+        fn2: 'F',
+        lb: 'Q',
+        rb: 'E',
+        toggle: 'MMB/C',
+        upDown: 'Wheel/↑↓',
+        leftRight: '←→',
+        nav: 'Wheel/Arrows',
+      }),
     }),
   });
+
+  function currentKeyHints() {
+    const locMap = KEY_HINTS_BY_LOCALE[locale] || KEY_HINTS_BY_LOCALE['en-US'];
+    return locMap[inputMode] || locMap.gamepad;
+  }
 
   let focused = Boolean(boot.focused);
   let hostVersion = String(boot.hostVersion || '');
   let features = Object.freeze(Array.isArray(boot.features) ? boot.features.map(String) : []);
   let inputMode = boot.inputMode === 'kbm' ? 'kbm' : 'gamepad';
+  let locale = normalizeLocale(boot.locale || navigator.language || 'zh-CN');
   let profileSet = String(boot.profileSet || 'default');
   let profile = Object.assign({}, boot.profile || {});
   let autoAudioFocus = boot.autoAudioFocus !== false;
@@ -118,7 +158,8 @@
     get hostVersion() { return hostVersion; },
     get features() { return features; },
     get inputMode() { return inputMode; },
-    get keyHints() { return KEY_HINTS[inputMode] || KEY_HINTS.gamepad; },
+    get locale() { return locale; },
+    get keyHints() { return currentKeyHints(); },
     get appId() { return String(boot.appId || ''); },
     get origin() { return String(boot.origin || location.origin); },
     get width() { return Number(boot.width || 512); },
@@ -138,6 +179,11 @@
       if (typeof cb !== 'function') return () => {};
       inputModeListeners.add(cb);
       return () => inputModeListeners.delete(cb);
+    },
+    onLocale(cb) {
+      if (typeof cb !== 'function') return () => {};
+      localeListeners.add(cb);
+      return () => localeListeners.delete(cb);
     },
     onLifecycle(cb) {
       if (typeof cb !== 'function') return () => {};
@@ -237,10 +283,20 @@
           if (Array.isArray(msg.features)) {
             features = Object.freeze(msg.features.map(String));
           }
+          if (typeof msg.locale === 'string' && msg.locale) {
+            const nextLoc = normalizeLocale(msg.locale);
+            if (locale !== nextLoc) {
+              locale = nextLoc;
+              const hints = currentKeyHints();
+              localeListeners.forEach((fn) => {
+                try { fn(locale, hints); } catch (_) {}
+              });
+            }
+          }
           if (msg.input_mode === 'kbm' || msg.input_mode === 'gamepad') {
             if (inputMode !== msg.input_mode) {
               inputMode = msg.input_mode;
-              const hints = KEY_HINTS[inputMode] || KEY_HINTS.gamepad;
+              const hints = currentKeyHints();
               inputModeListeners.forEach((fn) => {
                 try { fn(inputMode, hints); } catch (_) {}
               });
@@ -252,10 +308,23 @@
           const nextMode = msg.mode === 'kbm' ? 'kbm' : 'gamepad';
           if (inputMode !== nextMode) {
             inputMode = nextMode;
-            const hints = KEY_HINTS[inputMode] || KEY_HINTS.gamepad;
+            const hints = currentKeyHints();
             inputModeListeners.forEach((fn) => {
               try { fn(inputMode, hints); } catch (_) {}
             });
+          }
+          break;
+        }
+        case 'locale': {
+          if (typeof msg.locale === 'string' && msg.locale) {
+            const nextLoc = normalizeLocale(msg.locale);
+            if (locale !== nextLoc) {
+              locale = nextLoc;
+              const hints = currentKeyHints();
+              localeListeners.forEach((fn) => {
+                try { fn(locale, hints); } catch (_) {}
+              });
+            }
           }
           break;
         }

@@ -6,6 +6,7 @@ mod win_shell;
 
 use std::path::PathBuf;
 
+use larp_phone_protocol::{LOCALE_ZH_CN, normalize_locale_pref};
 use serde_json::{Value, json};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -32,6 +33,7 @@ fn build_state_payload(layout: &RuntimeLayout) -> Value {
     let game_dir = layout.read_game_dir();
     let game_dir_valid = RuntimeLayout::is_valid_game_dir(&game_dir);
     let st = layout.load_state();
+    let locale = layout.resolve_locale(&st);
     let shortcut_status = match check_desktop_shortcut(&layout.self_exe) {
         ShortcutStatus::Missing => "missing",
         ShortcutStatus::Matches => "matches",
@@ -47,6 +49,8 @@ fn build_state_payload(layout: &RuntimeLayout) -> Value {
             "last_preset": st.normalized_preset(),
             "skip_intro": st.skip_intro,
             "enable_phone": st.enable_phone,
+            "locale": locale,
+            "locale_pref": st.normalized_locale_pref(),
             "shortcut_status": shortcut_status,
             "larp_running": is_process_running("larp.exe"),
             "has_phone_exe": layout.phone_exe.is_file(),
@@ -111,6 +115,12 @@ fn main() {
                         let _ = webview.evaluate_script(&dispatch_js(&build_state_payload(&layout)));
                     }
                     "save_prefs" => {
+                        let prev = layout.load_state();
+                        let locale_pref = msg
+                            .get("locale_pref")
+                            .and_then(|v| v.as_str())
+                            .map(normalize_locale_pref)
+                            .unwrap_or_else(|| prev.normalized_locale_pref());
                         let st = LauncherState {
                             last_preset: msg
                                 .get("last_preset")
@@ -125,29 +135,45 @@ fn main() {
                                 .get("enable_phone")
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(true),
+                            locale: locale_pref.to_string(),
                         };
+                        let locale_changed = prev.normalized_locale_pref() != locale_pref;
                         layout.save_state(&st);
+                        if locale_changed {
+                            layout.sync_locale_to_phone_config(locale_pref);
+                            let _ = webview.evaluate_script(&dispatch_js(
+                                &build_state_payload(&layout),
+                            ));
+                        }
                     }
                     "pick_game_dir" => {
+                        let st = layout.load_state();
+                        let locale = layout.resolve_locale(&st);
+                        let is_zh = locale == LOCALE_ZH_CN;
                         let cur = layout.read_game_dir();
                         let init = if !cur.is_empty() {
                             Some(PathBuf::from(&cur))
                         } else {
                             None
                         };
+                        let dlg_title = if is_zh {
+                            "选择包含 game_scarlett_master.exe 的 GTA VI 游戏目录"
+                        } else {
+                            "Select GTA VI game folder containing game_scarlett_master.exe"
+                        };
                         if let Some(picked) = pick_folder_dialog(
                             hwnd_raw,
-                            "选择包含 game_scarlett_master.exe 的 GTA VI 游戏目录",
+                            dlg_title,
                             init.as_deref(),
                         ) {
-                            match layout.write_game_dir(&picked) {
+                            match layout.write_game_dir(&picked, locale) {
                                 Ok(_) => {
                                     let _ = webview.evaluate_script(&dispatch_js(
                                         &build_state_payload(&layout),
                                     ));
                                     let _ = webview.evaluate_script(&dispatch_js(&json!({
                                         "type": "toast",
-                                        "text": "✓ 游戏目录已保存"
+                                        "text": if is_zh { "✓ 游戏目录已保存" } else { "✓ Game folder saved" }
                                     })));
                                 }
                                 Err(err) => {
@@ -161,6 +187,8 @@ fn main() {
                         }
                     }
                     "create_shortcut" => {
+                        let st = layout.load_state();
+                        let is_zh = layout.resolve_locale(&st) == LOCALE_ZH_CN;
                         match create_desktop_shortcut(
                             &layout.self_exe,
                             &layout.self_dir,
@@ -171,9 +199,14 @@ fn main() {
                                 let _ = webview.evaluate_script(&dispatch_js(
                                     &build_state_payload(&layout),
                                 ));
+                                let name = lnk.file_name().unwrap_or_default().to_string_lossy();
                                 let _ = webview.evaluate_script(&dispatch_js(&json!({
                                     "type": "toast",
-                                    "text": format!("✓ 已创建桌面快捷方式: {}", lnk.file_name().unwrap_or_default().to_string_lossy())
+                                    "text": if is_zh {
+                                        format!("✓ 已创建桌面快捷方式: {name}")
+                                    } else {
+                                        format!("✓ Desktop shortcut created: {name}")
+                                    }
                                 })));
                             }
                             Err(err) => {
@@ -185,22 +218,33 @@ fn main() {
                             }
                         }
                     }
-                    "open_manager" => match open_phone_manager(&layout) {
-                        Ok(()) => {
-                            let _ = webview.evaluate_script(&dispatch_js(&json!({
-                                "type": "toast",
-                                "text": "已打开 LarpPhone 管理窗口"
-                            })));
+                    "open_manager" => {
+                        let st = layout.load_state();
+                        let locale = layout.resolve_locale(&st);
+                        let is_zh = locale == LOCALE_ZH_CN;
+                        match open_phone_manager(&layout, locale) {
+                            Ok(()) => {
+                                let _ = webview.evaluate_script(&dispatch_js(&json!({
+                                    "type": "toast",
+                                    "text": if is_zh { "已打开 LarpPhone 管理窗口" } else { "Opened LarpPhone Manager" }
+                                })));
+                            }
+                            Err(err) => {
+                                let _ = webview.evaluate_script(&dispatch_js(&json!({
+                                    "type": "toast",
+                                    "text": err,
+                                    "error": true
+                                })));
+                            }
                         }
-                        Err(err) => {
-                            let _ = webview.evaluate_script(&dispatch_js(&json!({
-                                "type": "toast",
-                                "text": err,
-                                "error": true
-                            })));
-                        }
-                    },
+                    }
                     "launch" => {
+                        let prev = layout.load_state();
+                        let locale_pref = msg
+                            .get("locale_pref")
+                            .and_then(|v| v.as_str())
+                            .map(normalize_locale_pref)
+                            .unwrap_or_else(|| prev.normalized_locale_pref());
                         let st = LauncherState {
                             last_preset: msg
                                 .get("last_preset")
@@ -215,8 +259,10 @@ fn main() {
                                 .get("enable_phone")
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(true),
+                            locale: locale_pref.to_string(),
                         };
-                        match launch_game(&layout, &st) {
+                        let locale = layout.resolve_locale(&st);
+                        match launch_game(&layout, &st, locale) {
                             Ok(_pid) => {
                                 *control_flow = ControlFlow::Exit;
                             }

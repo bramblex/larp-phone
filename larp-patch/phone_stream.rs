@@ -337,6 +337,7 @@ struct PhoneStreamState {
     status_shm: Option<StatusMapping>,
     status_init_attempted: bool,
     rt_hit_seq: u64,
+    last_published_locale: &'static str,
 
     // Test pattern counter
     test_frame_counter: u64,
@@ -366,6 +367,7 @@ impl Default for PhoneStreamState {
             status_shm: None,
             status_init_attempted: false,
             rt_hit_seq: 0,
+            last_published_locale: "",
             test_frame_counter: 0,
             upload_ring: Vec::new(),
             upload_cursor: 0,
@@ -942,6 +944,8 @@ impl PhoneStreamState {
         self.rt_hit_seq = self.rt_hit_seq.wrapping_add(1).max(1);
         let (wheel_up_seq, wheel_down_seq) = larp_core::phone_wheel_seqs();
         let last_input_kind = larp_core::phone_last_input_kind();
+        let locale = larp_core::i18n::language();
+        self.last_published_locale = locale;
         let buf = encode_status_block_with_input(
             self.rt_hit_seq,
             now_ms,
@@ -951,11 +955,46 @@ impl PhoneStreamState {
             wheel_up_seq,
             wheel_down_seq,
             last_input_kind,
+            locale,
         );
         // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, STATUS_SHM_SIZE);
         }
+    }
+
+    /// Publishes `larp_core::i18n::language()` into `LPST` `+48..64` even while the phone is closed,
+    /// so LarpPhone stays in sync with F10 language switches without waiting for the phone RT.
+    fn sync_status_locale(&mut self) {
+        let locale = larp_core::i18n::language();
+        if self.status_shm.is_none() && !self.status_init_attempted {
+            self.status_init_attempted = true;
+            self.status_shm = create_status_mapping(DEFAULT_STATUS_SHM_NAME);
+            if let Some(mapping) = self.status_shm.as_ref() {
+                let buf = encode_status_block_with_input(0, 0, 0, 0, 0, 0, 0, 0, locale);
+                // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, STATUS_SHM_SIZE);
+                }
+                self.last_published_locale = locale;
+                return;
+            }
+        }
+        if locale == self.last_published_locale {
+            return;
+        }
+        let Some(mapping) = self.status_shm.as_ref() else {
+            return;
+        };
+        let mut slot = [0u8; 16];
+        let bytes = locale.as_bytes();
+        let len = bytes.len().min(slot.len());
+        slot[..len].copy_from_slice(&bytes[..len]);
+        // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` (64) bytes; `+48..64` is `game_locale`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(slot.as_ptr(), mapping.ptr.add(48), slot.len());
+        }
+        self.last_published_locale = locale;
     }
 
     fn flush_probe_log(&mut self, now_ms: u64) {
@@ -1111,6 +1150,7 @@ fn encode_status_block_with_input(
     wheel_up_seq: u32,
     wheel_down_seq: u32,
     last_input_kind: u32,
+    locale: &str,
 ) -> [u8; STATUS_SHM_SIZE] {
     let mut buf = [0u8; STATUS_SHM_SIZE];
     buf[0..4].copy_from_slice(&STATUS_MAGIC);
@@ -1123,12 +1163,15 @@ fn encode_status_block_with_input(
     buf[36..40].copy_from_slice(&wheel_up_seq.to_le_bytes());
     buf[40..44].copy_from_slice(&wheel_down_seq.to_le_bytes());
     buf[44..48].copy_from_slice(&last_input_kind.to_le_bytes());
+    let locale_bytes = locale.as_bytes();
+    let locale_len = locale_bytes.len().min(16);
+    buf[48..48 + locale_len].copy_from_slice(&locale_bytes[..locale_len]);
     buf
 }
 
 #[cfg(test)]
 fn encode_status_block(rt_hit_seq: u64, uptime_ms: u64, width: u32, height: u32, format: u32) -> [u8; STATUS_SHM_SIZE] {
-    encode_status_block_with_input(rt_hit_seq, uptime_ms, width, height, format, 0, 0, 0)
+    encode_status_block_with_input(rt_hit_seq, uptime_ms, width, height, format, 0, 0, 0, "zh-CN")
 }
 
 fn open_shm_mapping(name: &str) -> Option<ShmMapping> {
@@ -1847,6 +1890,10 @@ pub(crate) fn poll_hud_overlay() {
         return;
     }
 
+    if let Ok(mut ps) = STATE.get_or_init(|| Mutex::new(PhoneStreamState::default())).try_lock() {
+        ps.sync_status_locale();
+    }
+
     let Ok(mut st) = HUD_STATE.get_or_init(|| Mutex::new(HudOverlayState::default())).try_lock() else {
         return;
     };
@@ -2095,6 +2142,8 @@ mod tests {
         assert_eq!(u32::from_le_bytes(blk[24..28].try_into().unwrap()), 512);
         assert_eq!(u32::from_le_bytes(blk[28..32].try_into().unwrap()), 1024);
         assert_eq!(u32::from_le_bytes(blk[32..36].try_into().unwrap()), 28);
+        assert_eq!(&blk[48..53], b"zh-CN");
+        assert_eq!(blk[53], 0);
     }
 
     #[test]

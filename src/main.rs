@@ -206,6 +206,13 @@ fn run_manager_cli(args: &[String]) -> i32 {
     let cache_dir = config_path.parent().map(|p| p.to_path_buf());
     let music = MusicEngine::start(&cfg.music, cache_dir);
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<PhoneCommand>();
+    let init_game_locale = PhoneConfig::discover_larp_dir(&config_path)
+        .as_deref()
+        .and_then(larp_phone_protocol::detect_larp_settings_locale);
+    let init_locale = cfg
+        .resolve_effective_locale(&config_path, init_game_locale.as_deref())
+        .to_string();
+    let init_locale_pref = cfg.effective_locale_pref().to_string();
     let init_status = PhoneStatusSnapshot {
         state: PhoneState::Closed,
         view: HomeView::Desktop,
@@ -216,6 +223,9 @@ fn run_manager_cli(args: &[String]) -> i32 {
         ctrl_pipe: DEFAULT_CTRL_PIPE.into(),
         frame_pipe: DEFAULT_FRAME_PIPE.into(),
         connected_apps: Vec::new(),
+        locale: init_locale,
+        locale_pref: init_locale_pref,
+        game_locale: init_game_locale,
         music: music.snapshot(),
     };
     let shared = Arc::new(PhoneShared {
@@ -246,6 +256,12 @@ fn run_manager_cli(args: &[String]) -> i32 {
                                 if new_cfg.active_profile.trim().is_empty() {
                                     new_cfg.active_profile = "default".into();
                                 }
+                                new_cfg.music.volume = new_cfg.music.volume.min(100);
+                                new_cfg.overlay.sanitize();
+                                new_cfg.theme = crate::config::normalize_theme(&new_cfg.theme);
+                                new_cfg.locale =
+                                    larp_phone_protocol::normalize_locale_pref(&new_cfg.locale)
+                                        .to_string();
                                 shared_cmd.music.reload_config(&new_cfg.music);
                                 let _ = new_cfg.save(&shared_cmd.config_path);
                                 *shared_cmd.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
@@ -274,8 +290,13 @@ fn run_manager_cli(args: &[String]) -> i32 {
                             }
                             PhoneCommand::WebOpenLogin(app_id) => {
                                 let apps = shared_cmd.snapshot_resolved_apps();
+                                let locale = shared_cmd.effective_locale();
                                 if let Some(entry) = apps.iter().find(|a| a.id == app_id) {
-                                    spawn_app_login_window_standalone(entry, DEFAULT_CTRL_PIPE);
+                                    spawn_app_login_window_standalone(
+                                        entry,
+                                        DEFAULT_CTRL_PIPE,
+                                        locale,
+                                    );
                                 }
                             }
                             _ => {}
@@ -311,9 +332,18 @@ fn refresh_standalone_apps(shared: &PhoneShared) {
     let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&shared.config_path), &active_profile);
     let apps = resolve_all_apps(&cfg, &shared.config_path, &HashMap::new(), &HashMap::new());
     *shared.resolved_apps.lock().unwrap_or_else(|e| e.into_inner()) = apps;
+    let game_locale = PhoneConfig::discover_larp_dir(&shared.config_path)
+        .as_deref()
+        .and_then(larp_phone_protocol::detect_larp_settings_locale);
+    let eff_locale = cfg
+        .resolve_effective_locale(&shared.config_path, game_locale.as_deref())
+        .to_string();
     let mut st = shared.status.lock().unwrap_or_else(|e| e.into_inner());
     st.active_profile = active_profile;
     st.profile_sets = profile_sets;
+    st.locale = eff_locale;
+    st.locale_pref = cfg.effective_locale_pref().to_string();
+    st.game_locale = game_locale;
 }
 
 fn run_app_cli(args: &[String]) -> i32 {
@@ -531,6 +561,13 @@ fn main() {
     let cache_dir = config_path.parent().map(|p| p.to_path_buf());
     let music = MusicEngine::start(&cfg.music, cache_dir);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<PhoneCommand>();
+    let init_game_locale = PhoneConfig::discover_larp_dir(&config_path)
+        .as_deref()
+        .and_then(larp_phone_protocol::detect_larp_settings_locale);
+    let init_locale = cfg
+        .resolve_effective_locale(&config_path, init_game_locale.as_deref())
+        .to_string();
+    let init_locale_pref = cfg.effective_locale_pref().to_string();
     let init_status = PhoneStatusSnapshot {
         state: if cli.always_open {
             PhoneState::PhoneHome
@@ -545,6 +582,9 @@ fn main() {
         ctrl_pipe: cli.ctrl_pipe.clone(),
         frame_pipe: cli.frame_pipe.clone(),
         connected_apps: Vec::new(),
+        locale: init_locale,
+        locale_pref: init_locale_pref,
+        game_locale: init_game_locale,
         music: music.snapshot(),
     };
 

@@ -3,28 +3,38 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use larp_phone_protocol::LOCALE_ZH_CN;
+
 use crate::layout::{GAME_EXE_NAME, LauncherState, RuntimeLayout};
 use crate::win_shell::is_process_running;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Launches `larp.exe` (zero console window) and attaches `larp-phone.exe --watch-pid <larp_pid>`.
-pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState) -> Result<u32, String> {
+pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) -> Result<u32, String> {
+    let is_zh = locale == LOCALE_ZH_CN;
     if is_process_running("larp.exe") {
-        return Err("GTA VI (larp.exe) 已在运行中，请勿重复启动".into());
+        return Err(if is_zh {
+            "GTA VI (larp.exe) 已在运行中，请勿重复启动".into()
+        } else {
+            "GTA VI (larp.exe) is already running".into()
+        });
     }
     if !layout.larp_exe.is_file() {
-        return Err(format!(
-            "未找到核心程序 larp.exe（预期位置：{}）",
-            layout.larp_exe.display()
-        ));
+        return Err(if is_zh {
+            format!("未找到核心程序 larp.exe（预期位置：{}）", layout.larp_exe.display())
+        } else {
+            format!("larp.exe not found (expected at {})", layout.larp_exe.display())
+        });
     }
 
     let game_dir_raw = layout.read_game_dir();
     if !RuntimeLayout::is_valid_game_dir(&game_dir_raw) {
-        return Err(format!(
-            "请先选择包含 {GAME_EXE_NAME} 的 GTA VI 游戏目录"
-        ));
+        return Err(if is_zh {
+            format!("请先选择包含 {GAME_EXE_NAME} 的 GTA VI 游戏目录")
+        } else {
+            format!("Select the GTA VI game folder containing {GAME_EXE_NAME} first")
+        });
     }
     let game_exe = Path::new(&game_dir_raw).join(GAME_EXE_NAME);
 
@@ -109,9 +119,13 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState) -> Result<u32, S
     }
 
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 larp.exe 失败: {e}"))?;
+    let child = cmd.spawn().map_err(|e| {
+        if is_zh {
+            format!("启动 larp.exe 失败: {e}")
+        } else {
+            format!("Failed to launch larp.exe: {e}")
+        }
+    })?;
     let larp_pid = child.id();
 
     if phone_enabled && layout.phone_exe.is_file() {
@@ -131,12 +145,14 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState) -> Result<u32, S
 }
 
 /// Opens LarpPhone's built-in WebView2 Manager window (zero console window).
-pub fn open_phone_manager(layout: &RuntimeLayout) -> Result<(), String> {
+pub fn open_phone_manager(layout: &RuntimeLayout, locale: &str) -> Result<(), String> {
+    let is_zh = locale == LOCALE_ZH_CN;
     if !layout.phone_exe.is_file() {
-        return Err(format!(
-            "未找到 larp-phone.exe（预期位置：{}）",
-            layout.phone_exe.display()
-        ));
+        return Err(if is_zh {
+            format!("未找到 larp-phone.exe（预期位置：{}）", layout.phone_exe.display())
+        } else {
+            format!("larp-phone.exe not found (expected at {})", layout.phone_exe.display())
+        });
     }
     layout.ensure_phone_config();
     let mut cmd = Command::new(&layout.phone_exe);
@@ -145,7 +161,12 @@ pub fn open_phone_manager(layout: &RuntimeLayout) -> Result<(), String> {
         .arg("--config")
         .arg(&layout.phone_config_path)
         .creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn()
-        .map_err(|e| format!("打开 LarpPhone 管理窗口失败: {e}"))?;
+    cmd.spawn().map_err(|e| {
+        if is_zh {
+            format!("打开 LarpPhone 管理窗口失败: {e}")
+        } else {
+            format!("Failed to open LarpPhone Manager: {e}")
+        }
+    })?;
     Ok(())
 }

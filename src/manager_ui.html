@@ -159,7 +159,7 @@
     border: 1px solid rgba(255, 46, 147, 0.35); overflow: hidden;
   }
   .ov-preview-stage::before {
-    content: "GTA VI 游戏画面预览"; position: absolute; left: 50%; top: 50%;
+    content: attr(data-watermark); position: absolute; left: 50%; top: 50%;
     transform: translate(-50%, -50%); font-family: var(--font-display); font-size: 12px;
     letter-spacing: 1px; color: rgba(255, 255, 255, 0.32); white-space: nowrap; pointer-events: none;
   }
@@ -181,114 +181,119 @@
       <span class="tag green" id="st-origin">manager.larpphone.local</span>
     </h1>
     <div class="row">
-      <select id="theme-select" style="width:142px" title="手机壁纸主题">
-        <option value="sunset">壁纸: Leonida 日落</option>
-        <option value="midnight">壁纸: Vice 午夜</option>
-        <option value="gold">壁纸: Keys 海岸金</option>
+      <select id="locale-select" style="width:154px" data-i18n-title="langTitle">
+        <option value="auto" data-i18n="langOptAuto">语言: 自动(游戏/系统)</option>
+        <option value="zh-CN">语言: 简体中文</option>
+        <option value="en-US">Lang: English</option>
+      </select>
+      <select id="theme-select" style="width:142px" data-i18n-title="themeTitle">
+        <option value="sunset" data-i18n="themeSunset">壁纸: Leonida 日落</option>
+        <option value="midnight" data-i18n="themeMidnight">壁纸: Vice 午夜</option>
+        <option value="gold" data-i18n="themeGold">壁纸: Keys 海岸金</option>
       </select>
       <select id="profile-select" style="width:140px"></select>
-      <button onclick="apiPost('/api/phone/enter')">进入手机</button>
-      <button onclick="apiPost('/api/phone/exit-app')">返回桌面</button>
-      <button onclick="apiPost('/api/phone/exit')">切回原生</button>
-      <button class="primary" onclick="refreshAll()">刷新状态</button>
+      <button onclick="apiPost('/api/phone/enter')" data-i18n="btnEnterPhone">进入手机</button>
+      <button onclick="apiPost('/api/phone/exit-app')" data-i18n="btnHome">返回桌面</button>
+      <button onclick="apiPost('/api/phone/exit')" data-i18n="btnNative">切回原生</button>
+      <button class="primary" onclick="refreshAll()" data-i18n="btnRefresh">刷新状态</button>
     </div>
   </header>
 
   <div class="panel">
     <h2>
-      <span>🎵 内置后台音乐</span>
-      <span class="muted" id="m-now">未播放</span>
+      <span data-i18n="musicHeading">🎵 内置后台音乐</span>
+      <span class="muted" id="m-now" data-i18n="musicNotPlaying">未播放</span>
     </h2>
     <div class="grid2">
       <div>
-        <label>音乐文件夹路径</label>
+        <label data-i18n="musicFolderLabel">音乐文件夹路径</label>
         <div class="row">
-          <input type="text" id="cfg-music-folder" style="flex:1" placeholder="例如 E:\Music">
-          <button onclick="pickMusicFolder()">浏览...</button>
+          <input type="text" id="cfg-music-folder" style="flex:1" data-i18n-placeholder="musicFolderPh" placeholder="例如 E:\Music">
+          <button onclick="pickMusicFolder()" data-i18n="btnBrowse">浏览...</button>
         </div>
       </div>
       <div class="row" style="align-items:flex-end">
         <div style="flex:1">
-          <label>播放模式</label>
+          <label data-i18n="musicModeLabel">播放模式</label>
           <select id="cfg-music-mode">
-            <option value="shuffle">随机播放</option>
-            <option value="list">列表循环</option>
-            <option value="single">单曲循环</option>
+            <option value="shuffle" data-i18n="modeShuffle">随机播放</option>
+            <option value="list" data-i18n="modeList">列表循环</option>
+            <option value="single" data-i18n="modeSingle">单曲循环</option>
           </select>
         </div>
         <div style="width:110px">
-          <label>音量 (0-100)</label>
+          <label data-i18n="musicVolLabel">音量 (0-100)</label>
           <input type="number" id="cfg-music-vol" min="0" max="100" value="25">
         </div>
-        <button class="primary" onclick="saveMusicConfig()">保存</button>
+        <button class="primary" onclick="saveMusicConfig()" data-i18n="btnSave">保存</button>
       </div>
     </div>
     <div class="row" style="margin-top:12px">
-      <button onclick="apiPost('/api/music/prev')">上一首</button>
-      <button class="primary" onclick="apiPost('/api/music/toggle')">播放 / 暂停</button>
-      <button onclick="apiPost('/api/music/next')">下一首</button>
-      <button onclick="apiPost('/api/music/rescan')">重新扫描</button>
+      <button onclick="apiPost('/api/music/prev')" data-i18n="btnPrev">上一首</button>
+      <button class="primary" onclick="apiPost('/api/music/toggle')" data-i18n="btnPlayPause">播放 / 暂停</button>
+      <button onclick="apiPost('/api/music/next')" data-i18n="btnNext">下一首</button>
+      <button onclick="apiPost('/api/music/rescan')" data-i18n="btnRescan">重新扫描</button>
     </div>
   </div>
 
   <div class="panel">
     <h2>
-      <span>🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）</span>
-      <span class="muted">单行长胶囊 · 举起 LarpPhone 自动隐藏</span>
+      <span data-i18n="ovHeading">🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）</span>
+      <span class="muted" data-i18n="ovSub">单行长胶囊 · 举起 LarpPhone 自动隐藏</span>
     </h2>
     <div class="ov-layout">
       <div>
         <div class="ov-checks">
-          <label class="ov-check"><input type="checkbox" id="ov-enabled"> 启用游戏内胶囊</label>
-          <label class="ov-check"><input type="checkbox" id="ov-show-lyrics"> 显示音乐歌词（也可在手机音乐设置切换）</label>
-          <label class="ov-check"><input type="checkbox" id="ov-show-notifs"> 显示 App 通知</label>
+          <label class="ov-check"><input type="checkbox" id="ov-enabled"> <span data-i18n="ovEnabled">启用游戏内胶囊</span></label>
+          <label class="ov-check"><input type="checkbox" id="ov-show-lyrics"> <span data-i18n="ovShowLyrics">显示音乐歌词（也可在手机音乐设置切换）</span></label>
+          <label class="ov-check"><input type="checkbox" id="ov-show-notifs"> <span data-i18n="ovShowNotifs">显示 App 通知</span></label>
         </div>
-        <label>锚点位置（选择后可用下方偏移微调）</label>
+        <label data-i18n="ovAnchorLabel">锚点位置（选择后可用下方偏移微调）</label>
         <div class="anchor-grid" id="ov-anchor-grid">
-          <button type="button" class="anchor-btn" data-anchor="top_left">左上</button>
-          <button type="button" class="anchor-btn" data-anchor="top_center">中上（默认）</button>
-          <button type="button" class="anchor-btn" data-anchor="top_right">右上</button>
-          <button type="button" class="anchor-btn" data-anchor="bottom_left">左下</button>
-          <button type="button" class="anchor-btn" data-anchor="bottom_center">中下</button>
-          <button type="button" class="anchor-btn" data-anchor="bottom_right">右下</button>
+          <button type="button" class="anchor-btn" data-anchor="top_left" data-i18n="ancTL">左上</button>
+          <button type="button" class="anchor-btn" data-anchor="top_center" data-i18n="ancTCDef">中上（默认）</button>
+          <button type="button" class="anchor-btn" data-anchor="top_right" data-i18n="ancTR">右上</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_left" data-i18n="ancBL">左下</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_center" data-i18n="ancBC">中下</button>
+          <button type="button" class="anchor-btn" data-anchor="bottom_right" data-i18n="ancBR">右下</button>
         </div>
         <div class="ov-sliders">
           <div>
-            <label>水平偏移 X (px，负左正右)</label>
+            <label data-i18n="ovOffXLabel">水平偏移 X (px，负左正右)</label>
             <div class="ov-range-row">
               <input type="range" id="ov-offset-x-range" min="-600" max="600" step="2" value="0">
               <input type="number" id="ov-offset-x" min="-1200" max="1200" value="0">
             </div>
           </div>
           <div>
-            <label>垂直偏移 Y (px，负上正下)</label>
+            <label data-i18n="ovOffYLabel">垂直偏移 Y (px，负上正下)</label>
             <div class="ov-range-row">
               <input type="range" id="ov-offset-y-range" min="-600" max="600" step="2" value="16">
               <input type="number" id="ov-offset-y" min="-1200" max="1200" value="16">
             </div>
           </div>
           <div>
-            <label>显示大小缩放 (50% - 250%)</label>
+            <label data-i18n="ovScaleLabel">显示大小缩放 (50% - 250%)</label>
             <div class="ov-range-row">
               <input type="range" id="ov-scale-range" min="50" max="250" step="5" value="100">
               <input type="number" id="ov-scale" min="50" max="250" value="100">
             </div>
           </div>
           <div>
-            <label>通知默认停留时长 (ms)</label>
+            <label data-i18n="ovDurLabel">通知默认停留时长 (ms)</label>
             <input type="number" id="ov-duration" min="1000" max="15000" step="500" value="4000">
           </div>
         </div>
         <div class="row" style="margin-top:12px">
-          <button class="primary" onclick="saveOverlayConfig()">保存并实时生效</button>
-          <button onclick="sendTestNotification()">发送测试通知</button>
-          <button onclick="resetOverlayDefaults()">重置默认（中上 +16px）</button>
+          <button class="primary" onclick="saveOverlayConfig()" data-i18n="btnSaveOv">保存并实时生效</button>
+          <button onclick="sendTestNotification()" data-i18n="btnTestNotif">发送测试通知</button>
+          <button onclick="resetOverlayDefaults()" data-i18n="btnResetOv">重置默认（中上 +16px）</button>
         </div>
       </div>
       <div>
-        <label>位置与大小示意</label>
-        <div class="ov-preview-stage" id="ov-preview-stage">
-          <div class="ov-preview-box" id="ov-preview-box"><span class="ov-note">♫</span>当前歌词 / App 通知</div>
+        <label data-i18n="ovPreviewTitle">位置与大小示意</label>
+        <div class="ov-preview-stage" id="ov-preview-stage" data-watermark="GTA VI 游戏画面预览">
+          <div class="ov-preview-box" id="ov-preview-box"><span class="ov-note">♫</span><span id="ov-preview-text">当前歌词 / App 通知</span></div>
         </div>
         <div class="muted" style="margin-top:6px" id="ov-preview-hint">锚点：中上 · 偏移 (0, 16)px · 缩放 100%</div>
       </div>
@@ -297,42 +302,42 @@
 
   <div class="panel">
     <h2>
-      <span>🛒 LarpPhoneApp 应用商店</span>
+      <span data-i18n="storeHeading">🛒 LarpPhoneApp 应用商店</span>
       <div class="row">
         <input type="text" id="cfg-registry-url" style="width:340px" placeholder="registry.json URL">
-        <button onclick="saveRegistryUrl()">保存源</button>
-        <button class="primary" onclick="loadStore()">刷新商店</button>
+        <button onclick="saveRegistryUrl()" data-i18n="btnSaveSource">保存源</button>
+        <button class="primary" onclick="loadStore()" data-i18n="btnLoadStore">刷新商店</button>
       </div>
     </h2>
-    <div id="store-list" class="grid2"><div class="muted">点击「刷新商店」加载最新 .lpa 应用目录</div></div>
+    <div id="store-list" class="grid2"><div class="muted" data-i18n="storeHint">点击「刷新商店」加载最新 .lpa 应用目录</div></div>
   </div>
 
   <div class="panel">
-    <h2><span>📦 安装本地或远程 .lpa 应用包</span></h2>
+    <h2><span data-i18n="installHeading">📦 安装本地或远程 .lpa 应用包</span></h2>
     <div class="dropzone" id="dropzone">
-      将 <b>.lpa</b> 应用包拖到此处，或点击选择文件（上限 256 MiB；升级自动保留 data/ 与 roms/）
+      <span id="dropzone-text">将 <b>.lpa</b> 应用包拖到此处，或点击选择文件（上限 256 MiB；升级自动保留 data/ 与 roms/）</span>
       <input type="file" id="file-input" accept=".lpa,.zip" style="display:none">
     </div>
     <div class="row" style="margin-top:10px">
-      <input type="text" id="install-url" style="flex:1" placeholder="或输入本地路径 / GitHub Release .lpa 下载 URL">
-      <button class="primary" onclick="installFromUrl()">安装 .lpa</button>
+      <input type="text" id="install-url" style="flex:1" data-i18n-placeholder="installUrlPh" placeholder="或输入本地路径 / GitHub Release .lpa 下载 URL">
+      <button class="primary" onclick="installFromUrl()" data-i18n="btnInstallLpa">安装 .lpa</button>
     </div>
   </div>
 
   <div class="panel">
     <h2>
-      <span>📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
-      <button onclick="apiPost('/api/apps/rescan').then(refreshAll)">重新扫描 apps/</button>
+      <span data-i18n="appsHeading">📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
+      <button onclick="apiPost('/api/apps/rescan').then(refreshAll)" data-i18n="btnRescanApps">重新扫描 apps/</button>
     </h2>
     <div class="row" style="margin-bottom:12px">
       <div style="flex:1">
-        <label>应用安装位置（apps_dir，留空使用默认目录）</label>
-        <input type="text" id="cfg-apps-dir" placeholder="留空使用默认 larp-phone/apps 目录">
+        <label data-i18n="appsDirLabel">应用安装位置（apps_dir，留空使用默认目录）</label>
+        <input type="text" id="cfg-apps-dir" data-i18n-placeholder="appsDirPh" placeholder="留空使用默认 larp-phone/apps 目录">
       </div>
       <div class="row" style="align-self:flex-end">
-        <button onclick="pickAppsDir()">选择位置...</button>
-        <button onclick="saveAppsDir(false)">保存</button>
-        <button onclick="saveAppsDir(true)">恢复默认</button>
+        <button onclick="pickAppsDir()" data-i18n="btnPickAppsDir">选择位置...</button>
+        <button onclick="saveAppsDir(false)" data-i18n="btnSave">保存</button>
+        <button onclick="saveAppsDir(true)" data-i18n="btnResetDefault">恢复默认</button>
       </div>
     </div>
     <div id="app-list" class="app-list-col"></div>
@@ -346,6 +351,280 @@ let currentConfig = null;
 let installedApps = [];
 let dragSrcId = null;
 let isDragging = false;
+let currentLocale = 'zh-CN';
+let storeLoaded = false;
+
+const I18N = {
+  'zh-CN': {
+    pageTitle: 'LarpPhone 管理中心',
+    langTitle: '界面语言（默认跟随游戏 / 系统）',
+    langOptAuto: '语言: 自动(游戏/系统)',
+    themeTitle: '手机壁纸主题',
+    themeSunset: '壁纸: Leonida 日落',
+    themeMidnight: '壁纸: Vice 午夜',
+    themeGold: '壁纸: Keys 海岸金',
+    btnEnterPhone: '进入手机',
+    btnHome: '返回桌面',
+    btnNative: '切回原生',
+    btnRefresh: '刷新状态',
+    musicHeading: '🎵 内置后台音乐',
+    musicNotPlaying: '未播放',
+    musicFolderLabel: '音乐文件夹路径',
+    musicFolderPh: '例如 E:\\Music',
+    btnBrowse: '浏览...',
+    musicModeLabel: '播放模式',
+    modeShuffle: '随机播放',
+    modeList: '列表循环',
+    modeSingle: '单曲循环',
+    musicVolLabel: '音量 (0-100)',
+    btnSave: '保存',
+    btnPrev: '上一首',
+    btnPlayPause: '播放 / 暂停',
+    btnNext: '下一首',
+    btnRescan: '重新扫描',
+    ovHeading: '🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）',
+    ovSub: '单行长胶囊 · 举起 LarpPhone 自动隐藏',
+    ovEnabled: '启用游戏内胶囊',
+    ovShowLyrics: '显示音乐歌词（也可在手机音乐设置切换）',
+    ovShowNotifs: '显示 App 通知',
+    ovAnchorLabel: '锚点位置（选择后可用下方偏移微调）',
+    ancTL: '左上',
+    ancTCDef: '中上（默认）',
+    ancTR: '右上',
+    ancBL: '左下',
+    ancBC: '中下',
+    ancBR: '右下',
+    ovOffXLabel: '水平偏移 X (px，负左正右)',
+    ovOffYLabel: '垂直偏移 Y (px，负上正下)',
+    ovScaleLabel: '显示大小缩放 (50% - 250%)',
+    ovDurLabel: '通知默认停留时长 (ms)',
+    btnSaveOv: '保存并实时生效',
+    btnTestNotif: '发送测试通知',
+    btnResetOv: '重置默认（中上 +16px）',
+    ovPreviewTitle: '位置与大小示意',
+    ovWatermark: 'GTA VI 游戏画面预览',
+    ovPreviewText: '当前歌词 / App 通知',
+    storeHeading: '🛒 LarpPhoneApp 应用商店',
+    btnSaveSource: '保存源',
+    btnLoadStore: '刷新商店',
+    storeHint: '点击「刷新商店」加载最新 .lpa 应用目录',
+    installHeading: '📦 安装本地或远程 .lpa 应用包',
+    dropzoneHtml: '将 <b>.lpa</b> 应用包拖到此处，或点击选择文件（上限 256 MiB；升级自动保留 data/ 与 roms/）',
+    installUrlPh: '或输入本地路径 / GitHub Release .lpa 下载 URL',
+    btnInstallLpa: '安装 .lpa',
+    appsHeading: '📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）',
+    btnRescanApps: '重新扫描 apps/',
+    appsDirLabel: '应用安装位置（apps_dir，留空使用默认目录）',
+    appsDirPh: '留空使用默认 larp-phone/apps 目录',
+    btnPickAppsDir: '选择位置...',
+    btnResetDefault: '恢复默认',
+    errPrefix: '失败: ',
+    musicIdle: (n) => '待机 (' + n + ' 首)',
+    musicPlaying: (p, title, n) => (p ? '▶ ' : '⏸ ') + title + ' (' + n + ' 首)',
+    toastProfile: (v) => '已切换 Profile: ' + v,
+    toastTheme: '手机壁纸已切换并实时生效',
+    toastLocale: '界面语言已切换并实时同步',
+    pickMusicTitle: '选择本地音乐文件夹',
+    pickAppsTitle: '选择 LarpPhone 应用安装目录',
+    toastAppsDirReset: '已恢复默认应用安装位置',
+    toastAppsDirSaved: '已保存应用安装位置',
+    toastMusicSaved: '音乐配置已保存',
+    toastRegistrySaved: '商店源已保存',
+    toastOvSaved: 'Overlay 配置已保存并实时同步',
+    testNotifTitle: '手机通知 Overlay 测试',
+    testNotifBody: (a) => '锚点 ' + a + ' · 位置与大小生效正常',
+    toastTestSent: '已发送测试通知到游戏 Overlay',
+    toastOrderSaved: '桌面排序已保存并实时同步',
+    noInstalledApps: '暂无已安装应用，可在上方商店一键安装或拖入 .lpa 包。',
+    disabledSlot: '已禁用',
+    page1Header: '第 1 页（3 列 × 4 行 · 第 1 格固定为内置「音乐」）',
+    pageNHeader: (n) => '第 ' + n + ' 页（3 列 × 4 行）',
+    dragTitle: '拖拽排序',
+    runningTag: '运行中',
+    moveUp: '上移',
+    moveDown: '下移',
+    moveTop: '置顶',
+    btnLaunch: '启动',
+    btnLoginWin: '打开登录/设置窗口',
+    btnDisable: '禁用',
+    btnEnable: '启用',
+    btnRemove: '卸载',
+    toastLaunch: (n) => '已请求启动 ' + n,
+    toastLoginWin: (n) => '已打开 ' + n + ' 独立窗口',
+    toastToggled: (on, n) => (on ? '已启用 ' : '已禁用 ') + n,
+    toastRemoved: (n) => '已卸载 ' + n,
+    optOn: '开启',
+    optOff: '关闭',
+    btnSaveAppSettings: '保存并热推送设置',
+    toastAppSettingsSaved: (n) => n + ' 设置已保存并热更新',
+    storeLoading: '正在拉取应用商店...',
+    storeFail: '拉取失败: ',
+    btnOneClickInstall: '一键安装 .lpa',
+    toastDownloading: (n) => '正在下载安装 ' + n + '...',
+    toastInstallOk: (n) => '安装成功: ' + n,
+    toastInstalling: '正在安装...',
+    toastUploading: (n) => '正在上传安装 ' + n + '...',
+    toastInstallFail: (e) => '安装失败: ' + (e || '未知错误'),
+    ovHint: (a, ox, oy, sc) => '锚点：' + a + ' · 偏移 (' + ox + ', ' + oy + ')px · 缩放 ' + sc + '%',
+    anchors: {
+      top_left: '左上',
+      top_center: '中上',
+      top_right: '右上',
+      bottom_left: '左下',
+      bottom_center: '中下',
+      bottom_right: '右下',
+    },
+  },
+  'en-US': {
+    pageTitle: 'LarpPhone Manager',
+    langTitle: 'Display language (defaults to Game / OS)',
+    langOptAuto: 'Lang: Auto (Game/OS)',
+    themeTitle: 'Phone Wallpaper Theme',
+    themeSunset: 'Theme: Leonida Sunset',
+    themeMidnight: 'Theme: Vice Midnight',
+    themeGold: 'Theme: Keys Gold',
+    btnEnterPhone: 'Open Phone',
+    btnHome: 'Home',
+    btnNative: 'Native Phone',
+    btnRefresh: 'Refresh',
+    musicHeading: '🎵 Built-in Background Music',
+    musicNotPlaying: 'Idle',
+    musicFolderLabel: 'Music Folder Path',
+    musicFolderPh: 'e.g. E:\\Music',
+    btnBrowse: 'Browse...',
+    musicModeLabel: 'Playback Mode',
+    modeShuffle: 'Shuffle',
+    modeList: 'Repeat All',
+    modeSingle: 'Repeat One',
+    musicVolLabel: 'Volume (0-100)',
+    btnSave: 'Save',
+    btnPrev: 'Prev',
+    btnPlayPause: 'Play / Pause',
+    btnNext: 'Next',
+    btnRescan: 'Rescan',
+    ovHeading: '🔔 In-Game Lyrics & Notification HUD (Native larp Overlay)',
+    ovSub: 'Single-line pill · Auto-hides when LarpPhone is raised',
+    ovEnabled: 'Enable In-Game Overlay',
+    ovShowLyrics: 'Show Music Lyrics (also toggleable in Phone Music Settings)',
+    ovShowNotifs: 'Show App Notifications',
+    ovAnchorLabel: 'Anchor Position (fine-tune with offsets below)',
+    ancTL: 'Top Left',
+    ancTCDef: 'Top Center (Default)',
+    ancTR: 'Top Right',
+    ancBL: 'Bottom Left',
+    ancBC: 'Bottom Center',
+    ancBR: 'Bottom Right',
+    ovOffXLabel: 'Horizontal Offset X (px, -left / +right)',
+    ovOffYLabel: 'Vertical Offset Y (px, -up / +down)',
+    ovScaleLabel: 'Display Scale (50% - 250%)',
+    ovDurLabel: 'Default Notification Duration (ms)',
+    btnSaveOv: 'Save & Apply Live',
+    btnTestNotif: 'Send Test Notification',
+    btnResetOv: 'Reset Defaults (Top Center +16px)',
+    ovPreviewTitle: 'Position & Scale Preview',
+    ovWatermark: 'GTA VI Game Viewport Preview',
+    ovPreviewText: 'Current Lyric / App Notification',
+    storeHeading: '🛒 LarpPhoneApp Store',
+    btnSaveSource: 'Save URL',
+    btnLoadStore: 'Refresh Store',
+    storeHint: 'Click "Refresh Store" to load the latest .lpa app catalog',
+    installHeading: '📦 Install Local or Remote .lpa Package',
+    dropzoneHtml: 'Drag & drop a <b>.lpa</b> package here, or click to browse (max 256 MiB; upgrades preserve data/ & roms/)',
+    installUrlPh: 'Or enter a local file path / GitHub Release .lpa download URL',
+    btnInstallLpa: 'Install .lpa',
+    appsHeading: '📱 Installed LarpPhoneApps (Drag or click to reorder, 3×4 = 12 slots/page)',
+    btnRescanApps: 'Rescan apps/',
+    appsDirLabel: 'App Install Location (apps_dir, leave blank for default)',
+    appsDirPh: 'Leave blank to use default larp-phone/apps folder',
+    btnPickAppsDir: 'Browse...',
+    btnResetDefault: 'Reset Default',
+    errPrefix: 'Error: ',
+    musicIdle: (n) => 'Idle (' + n + ' tracks)',
+    musicPlaying: (p, title, n) => (p ? '▶ ' : '⏸ ') + title + ' (' + n + ' tracks)',
+    toastProfile: (v) => 'Switched Profile: ' + v,
+    toastTheme: 'Wallpaper theme updated live',
+    toastLocale: 'Language updated & synced live',
+    pickMusicTitle: 'Select Local Music Folder',
+    pickAppsTitle: 'Select LarpPhone Apps Directory',
+    toastAppsDirReset: 'Reset to default apps folder',
+    toastAppsDirSaved: 'Apps install folder saved',
+    toastMusicSaved: 'Music settings saved',
+    toastRegistrySaved: 'Store registry URL saved',
+    toastOvSaved: 'Overlay settings saved & synced live',
+    testNotifTitle: 'LarpPhone Overlay Test',
+    testNotifBody: (a) => 'Anchor ' + a + ' · Position & scale verified',
+    toastTestSent: 'Test notification sent to game overlay',
+    toastOrderSaved: 'Home order saved & synced live',
+    noInstalledApps: 'No apps installed yet. Install from the Store above or drop a .lpa package.',
+    disabledSlot: 'Disabled',
+    page1Header: 'Page 1 (3×4 grid · Slot #1 is fixed to built-in Music)',
+    pageNHeader: (n) => 'Page ' + n + ' (3×4 grid)',
+    dragTitle: 'Drag to reorder',
+    runningTag: 'LIVE',
+    moveUp: 'Move Up',
+    moveDown: 'Move Down',
+    moveTop: 'Top',
+    btnLaunch: 'Launch',
+    btnLoginWin: 'Open Login / Settings',
+    btnDisable: 'Disable',
+    btnEnable: 'Enable',
+    btnRemove: 'Uninstall',
+    toastLaunch: (n) => 'Launching ' + n,
+    toastLoginWin: (n) => 'Opened ' + n + ' window',
+    toastToggled: (on, n) => (on ? 'Enabled ' : 'Disabled ') + n,
+    toastRemoved: (n) => 'Uninstalled ' + n,
+    optOn: 'ON',
+    optOff: 'OFF',
+    btnSaveAppSettings: 'Save & Hot-Push Settings',
+    toastAppSettingsSaved: (n) => n + ' settings saved & pushed',
+    storeLoading: 'Fetching app store catalog...',
+    storeFail: 'Fetch failed: ',
+    btnOneClickInstall: 'Install .lpa',
+    toastDownloading: (n) => 'Downloading & installing ' + n + '...',
+    toastInstallOk: (n) => 'Installed: ' + n,
+    toastInstalling: 'Installing...',
+    toastUploading: (n) => 'Uploading & installing ' + n + '...',
+    toastInstallFail: (e) => 'Install failed: ' + (e || 'Unknown error'),
+    ovHint: (a, ox, oy, sc) => 'Anchor: ' + a + ' · Offset (' + ox + ', ' + oy + ')px · Scale ' + sc + '%',
+    anchors: {
+      top_left: 'Top Left',
+      top_center: 'Top Center',
+      top_right: 'Top Right',
+      bottom_left: 'Bottom Left',
+      bottom_center: 'Bottom Center',
+      bottom_right: 'Bottom Right',
+    },
+  },
+};
+
+function t() {
+  return I18N[currentLocale] || I18N['zh-CN'];
+}
+
+function applyI18n() {
+  const d = t();
+  document.documentElement.lang = currentLocale;
+  document.title = d.pageTitle;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.dataset.i18n;
+    if (typeof d[key] === 'string') el.textContent = d[key];
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.dataset.i18nPlaceholder;
+    if (typeof d[key] === 'string') el.placeholder = d[key];
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const key = el.dataset.i18nTitle;
+    if (typeof d[key] === 'string') el.title = d[key];
+  });
+  const stage = document.getElementById('ov-preview-stage');
+  if (stage) stage.dataset.watermark = d.ovWatermark;
+  const pTxt = document.getElementById('ov-preview-text');
+  if (pTxt) pTxt.textContent = d.ovPreviewText;
+  const dzTxt = document.getElementById('dropzone-text');
+  if (dzTxt) dzTxt.innerHTML = d.dropzoneHtml;
+  updateOverlayPreview();
+}
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -367,7 +646,7 @@ async function apiPost(url, body) {
   }
   const r = await fetch(url, opts);
   const data = await r.json();
-  if (data.error) toast('失败: ' + data.error);
+  if (data.error) toast(t().errPrefix + data.error);
   return data;
 }
 
@@ -380,13 +659,22 @@ async function refreshAll() {
   currentConfig = cfg;
   installedApps = appsResp.apps || [];
 
+  const nextLocale = st.locale === 'en-US' ? 'en-US' : 'zh-CN';
+  const localeChanged = nextLocale !== currentLocale || !window.__i18nInited;
+  currentLocale = nextLocale;
+  window.__i18nInited = true;
+  document.getElementById('locale-select').value = cfg.locale || 'auto';
+  if (localeChanged) {
+    applyI18n();
+  }
+
   document.getElementById('st-state').textContent = st.state + (st.active_app_id ? ' · ' + st.active_app_id : '');
   document.getElementById('cfg-music-folder').value = cfg.music?.folder || '';
   document.getElementById('cfg-music-mode').value = cfg.music?.mode || 'shuffle';
   document.getElementById('cfg-music-vol').value = cfg.music?.volume ?? 25;
   document.getElementById('cfg-registry-url').value = cfg.registry_url || '';
   document.getElementById('cfg-apps-dir').value = cfg.apps_dir || '';
-  document.getElementById('cfg-apps-dir').placeholder = appsResp.apps_dir || '默认 apps/ 目录';
+  document.getElementById('cfg-apps-dir').placeholder = appsResp.apps_dir || t().appsDirPh;
   document.getElementById('theme-select').value = cfg.theme || 'sunset';
   if (!window.__overlayDirty) {
     loadOverlayForm(cfg.overlay || {});
@@ -395,9 +683,10 @@ async function refreshAll() {
   const m = st.music || {};
   const mTitle = (m.title || m.current_title || '').trim();
   const mPlaying = Boolean(m.playing ?? m.is_playing);
+  const trackCount = m.track_count ?? m.tracks?.length ?? 0;
   document.getElementById('m-now').textContent = mTitle
-    ? (mPlaying ? '▶ ' : '⏸ ') + mTitle + ' (' + (m.track_count ?? m.tracks?.length ?? 0) + ' 首)'
-    : '待机 (' + (m.track_count ?? m.tracks?.length ?? 0) + ' 首)';
+    ? t().musicPlaying(mPlaying, mTitle, trackCount)
+    : t().musicIdle(trackCount);
 
   const sel = document.getElementById('profile-select');
   sel.innerHTML = '';
@@ -412,21 +701,38 @@ async function refreshAll() {
   renderInstalledApps();
 }
 
+document.getElementById('locale-select').addEventListener('change', async (e) => {
+  if (!currentConfig) return;
+  currentConfig.locale = e.target.value;
+  if (e.target.value === 'zh-CN' || e.target.value === 'en-US') {
+    currentLocale = e.target.value;
+    applyI18n();
+    renderInstalledApps();
+  }
+  const res = await apiPost('/api/config', currentConfig);
+  if (res.ok) {
+    setTimeout(async () => {
+      await refreshAll();
+      toast(t().toastLocale);
+    }, 150);
+  }
+});
+
 document.getElementById('profile-select').addEventListener('change', async (e) => {
   const res = await apiPost('/api/profiles/switch', { profile_set: e.target.value });
-  if (res.ok) { toast('已切换 Profile: ' + e.target.value); refreshAll(); }
+  if (res.ok) { toast(t().toastProfile(e.target.value)); refreshAll(); }
 });
 
 document.getElementById('theme-select').addEventListener('change', async (e) => {
   if (!currentConfig) return;
   currentConfig.theme = e.target.value;
   const res = await apiPost('/api/config', currentConfig);
-  if (res.ok) toast('手机壁纸已切换并实时生效');
+  if (res.ok) toast(t().toastTheme);
 });
 
 async function pickMusicFolder() {
   const cur = document.getElementById('cfg-music-folder').value.trim();
-  const r = await apiPost('/api/system/pick-folder', { title: '选择本地音乐文件夹', initial_dir: cur });
+  const r = await apiPost('/api/system/pick-folder', { title: t().pickMusicTitle, initial_dir: cur });
   if (r.ok && r.path) {
     document.getElementById('cfg-music-folder').value = r.path;
     await saveMusicConfig();
@@ -435,7 +741,7 @@ async function pickMusicFolder() {
 
 async function pickAppsDir() {
   const cur = document.getElementById('cfg-apps-dir').value.trim();
-  const r = await apiPost('/api/system/pick-folder', { title: '选择 LarpPhone 应用安装目录', initial_dir: cur });
+  const r = await apiPost('/api/system/pick-folder', { title: t().pickAppsTitle, initial_dir: cur });
   if (r.ok && r.path) {
     document.getElementById('cfg-apps-dir').value = r.path;
     await saveAppsDir(false);
@@ -448,7 +754,7 @@ async function saveAppsDir(resetDefault) {
   next.apps_dir = resetDefault ? '' : document.getElementById('cfg-apps-dir').value.trim();
   const r = await apiPost('/api/config', next);
   if (r.ok) {
-    toast(resetDefault ? '已恢复默认应用安装位置' : '已保存应用安装位置');
+    toast(resetDefault ? t().toastAppsDirReset : t().toastAppsDirSaved);
     await apiPost('/api/apps/rescan');
     setTimeout(refreshAll, 260);
   }
@@ -460,14 +766,14 @@ async function saveMusicConfig() {
   currentConfig.music.mode = document.getElementById('cfg-music-mode').value;
   currentConfig.music.volume = Math.max(0, Math.min(100, Number(document.getElementById('cfg-music-vol').value || 25)));
   const res = await apiPost('/api/config', currentConfig);
-  if (res.ok) { toast('音乐配置已保存'); refreshAll(); }
+  if (res.ok) { toast(t().toastMusicSaved); refreshAll(); }
 }
 
 async function saveRegistryUrl() {
   if (!currentConfig) return;
   currentConfig.registry_url = document.getElementById('cfg-registry-url').value.trim();
   const res = await apiPost('/api/config', currentConfig);
-  if (res.ok) toast('商店源已保存');
+  if (res.ok) toast(t().toastRegistrySaved);
 }
 
 const ANCHOR_DEFAULTS = {
@@ -478,16 +784,12 @@ const ANCHOR_DEFAULTS = {
   bottom_center: [0, -16],
   bottom_right: [-16, -16],
 };
-const ANCHOR_LABELS = {
-  top_left: '左上',
-  top_center: '中上',
-  top_right: '右上',
-  bottom_left: '左下',
-  bottom_center: '中下',
-  bottom_right: '右下',
-};
 let selectedOverlayAnchor = 'top_center';
 window.__overlayDirty = false;
+
+function anchorLabel(a) {
+  return (t().anchors && t().anchors[a]) || a;
+}
 
 function loadOverlayForm(ov) {
   document.getElementById('ov-enabled').checked = ov.enabled !== false;
@@ -534,9 +836,7 @@ function updateOverlayPreview() {
   box.style.left = Math.round(x) + 'px';
   box.style.top = Math.round(y) + 'px';
   box.style.transformOrigin = 'top left';
-  document.getElementById('ov-preview-hint').textContent =
-    '锚点：' + (ANCHOR_LABELS[selectedOverlayAnchor] || selectedOverlayAnchor) +
-    ' · 偏移 (' + ox + ', ' + oy + ')px · 缩放 ' + sc + '%';
+  document.getElementById('ov-preview-hint').textContent = t().ovHint(anchorLabel(selectedOverlayAnchor), ox, oy, sc);
 }
 
 document.querySelectorAll('#ov-anchor-grid .anchor-btn').forEach((btn) => {
@@ -593,7 +893,7 @@ async function saveOverlayConfig() {
   const res = await apiPost('/api/config', currentConfig);
   if (res.ok) {
     window.__overlayDirty = false;
-    toast('Overlay 配置已保存并实时同步');
+    toast(t().toastOvSaved);
     refreshAll();
   }
 }
@@ -601,19 +901,19 @@ async function saveOverlayConfig() {
 async function sendTestNotification() {
   const res = await apiPost('/api/overlay/notify', {
     app_name: 'LarpPhone',
-    title: '手机通知 Overlay 测试',
-    body: '锚点 ' + (ANCHOR_LABELS[selectedOverlayAnchor] || selectedOverlayAnchor) + ' · 位置与大小生效正常',
+    title: t().testNotifTitle,
+    body: t().testNotifBody(anchorLabel(selectedOverlayAnchor)),
     priority: 'normal',
     duration_ms: Math.max(1000, Math.min(15000, Number(document.getElementById('ov-duration').value || 4000))),
     accent: '#ff2e93',
   });
-  if (res.ok) toast('已发送测试通知到游戏 Overlay');
+  if (res.ok) toast(t().toastTestSent);
 }
 
 async function persistAppOrder(newOrderIds) {
   const res = await apiPost('/api/apps/reorder', { order: newOrderIds });
   if (res.ok) {
-    toast('桌面排序已保存并实时同步');
+    toast(t().toastOrderSaved);
     await refreshAll();
   }
 }
@@ -628,10 +928,11 @@ async function moveApp(id, targetIdx) {
 }
 
 function renderInstalledApps() {
+  const d = t();
   const box = document.getElementById('app-list');
   box.innerHTML = '';
   if (!installedApps.length) {
-    box.innerHTML = '<div class="muted">暂无已安装应用，可在上方商店一键安装或拖入 .lpa 包。</div>';
+    box.innerHTML = '<div class="muted">' + escapeHtml(d.noInstalledApps) + '</div>';
     return;
   }
   const PAGE_SIZE = 12;
@@ -640,16 +941,14 @@ function renderInstalledApps() {
   let lastPageShown = 0;
 
   installedApps.forEach((app, idx) => {
-    let slotLabel = '已禁用';
+    let slotLabel = d.disabledSlot;
     if (app.enabled) {
       const pageNum = Math.floor(activeSlot / PAGE_SIZE) + 1;
       const posInPage = (activeSlot % PAGE_SIZE) + 1;
       if (pageNum !== lastPageShown) {
         const div = document.createElement('div');
         div.className = 'page-divider';
-        div.textContent = pageNum === 1
-          ? '第 1 页（3 列 × 4 行 · 第 1 格固定为内置「音乐」）'
-          : `第 ${pageNum} 页（3 列 × 4 行）`;
+        div.textContent = pageNum === 1 ? d.page1Header : d.pageNHeader(pageNum);
         box.appendChild(div);
         lastPageShown = pageNum;
       }
@@ -707,27 +1006,27 @@ function renderInstalledApps() {
 
     card.innerHTML = `
       <div class="app-head">
-        <span class="drag-handle" title="拖拽排序">⋮⋮</span>
+        <span class="drag-handle" title="${escapeHtml(d.dragTitle)}">⋮⋮</span>
         <div class="app-icon" style="background:${app.accent || '#3b82f6'}">${iconHtml}</div>
         <div class="app-meta">
           <div class="app-title">
             ${escapeHtml(app.name)} ${rtTag}
-            <span class="slot-badge">${slotLabel}</span>
-            ${app.connected ? '<span class="tag green">运行中</span>' : ''}
+            <span class="slot-badge">${escapeHtml(slotLabel)}</span>
+            ${app.connected ? '<span class="tag green">' + escapeHtml(d.runningTag) + '</span>' : ''}
           </div>
           <div class="app-sub">${escapeHtml(app.id)} · v${escapeHtml(app.version)} · ${escapeHtml(app.subtitle || '')}</div>
         </div>
         <div class="row">
-          <button class="mini" data-act="up" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
-          <button class="mini" data-act="down" ${idx === installedApps.length - 1 ? 'disabled' : ''} title="下移">↓</button>
-          <button class="mini" data-act="top" ${idx === 0 ? 'disabled' : ''} title="置顶">置顶</button>
+          <button class="mini" data-act="up" ${idx === 0 ? 'disabled' : ''} title="${escapeHtml(d.moveUp)}">↑</button>
+          <button class="mini" data-act="down" ${idx === installedApps.length - 1 ? 'disabled' : ''} title="${escapeHtml(d.moveDown)}">↓</button>
+          <button class="mini" data-act="top" ${idx === 0 ? 'disabled' : ''} title="${escapeHtml(d.moveTop)}">${escapeHtml(d.moveTop)}</button>
         </div>
       </div>
       <div class="row">
-        <button class="primary" data-act="launch">启动</button>
-        ${app.has_login ? '<button data-act="login">打开登录/设置窗口</button>' : ''}
-        <button data-act="toggle">${app.enabled ? '禁用' : '启用'}</button>
-        <button class="danger" data-act="remove">卸载</button>
+        <button class="primary" data-act="launch">${escapeHtml(d.btnLaunch)}</button>
+        ${app.has_login ? '<button data-act="login">' + escapeHtml(d.btnLoginWin) + '</button>' : ''}
+        <button data-act="toggle">${escapeHtml(app.enabled ? d.btnDisable : d.btnEnable)}</button>
+        <button class="danger" data-act="remove">${escapeHtml(d.btnRemove)}</button>
       </div>
     `;
 
@@ -737,24 +1036,24 @@ function renderInstalledApps() {
 
     card.querySelector('[data-act="launch"]').onclick = async () => {
       await apiPost('/api/phone/launch/' + encodeURIComponent(app.id));
-      toast('已请求启动 ' + app.name);
+      toast(t().toastLaunch(app.name));
     };
     const loginBtn = card.querySelector('[data-act="login"]');
     if (loginBtn) {
       loginBtn.onclick = async () => {
         const r = await apiPost('/api/apps/' + encodeURIComponent(app.id) + '/login');
-        if (r.ok) toast('已打开 ' + app.name + ' 独立窗口');
+        if (r.ok) toast(t().toastLoginWin(app.name));
       };
     }
     card.querySelector('[data-act="toggle"]').onclick = async () => {
       const prof = Object.assign({}, app.profile, { enabled: !app.enabled });
       await apiPost('/api/apps/' + encodeURIComponent(app.id) + '/profile', prof);
-      toast((prof.enabled ? '已启用 ' : '已禁用 ') + app.name);
+      toast(t().toastToggled(prof.enabled, app.name));
       refreshAll();
     };
     card.querySelector('[data-act="remove"]').onclick = async () => {
       const r = await apiPost('/api/apps/' + encodeURIComponent(app.id) + '/remove');
-      if (r.ok) { toast('已卸载 ' + app.name); refreshAll(); }
+      if (r.ok) { toast(t().toastRemoved(app.name)); refreshAll(); }
     };
 
     const schema = app.settings_schema || [];
@@ -772,7 +1071,7 @@ function renderInstalledApps() {
         let inp;
         if (f.type === 'bool') {
           inp = document.createElement('select');
-          inp.innerHTML = '<option value="true">开启</option><option value="false">关闭</option>';
+          inp.innerHTML = '<option value="true">' + escapeHtml(d.optOn) + '</option><option value="false">' + escapeHtml(d.optOff) + '</option>';
           inp.value = String(Boolean(val));
         } else if (f.type === 'select' && Array.isArray(f.options)) {
           inp = document.createElement('select');
@@ -795,19 +1094,19 @@ function renderInstalledApps() {
       saveRow.className = 'row';
       const saveBtn = document.createElement('button');
       saveBtn.className = 'primary';
-      saveBtn.textContent = '保存并热推送设置';
+      saveBtn.textContent = d.btnSaveAppSettings;
       saveBtn.onclick = async () => {
         const nextSettings = Object.assign({}, app.profile?.settings || {});
         Object.entries(inputs).forEach(([k, item]) => {
-          const t = item.field.type;
+          const ft = item.field.type;
           const v = item.el.value;
-          if (t === 'bool') nextSettings[k] = (v === 'true');
-          else if (t === 'number') nextSettings[k] = Number(v);
+          if (ft === 'bool') nextSettings[k] = (v === 'true');
+          else if (ft === 'number') nextSettings[k] = Number(v);
           else nextSettings[k] = v;
         });
         const prof = Object.assign({}, app.profile, { settings: nextSettings });
         const r = await apiPost('/api/apps/' + encodeURIComponent(app.id) + '/profile', prof);
-        if (r.ok) { toast(app.name + ' 设置已保存并热更新'); refreshAll(); }
+        if (r.ok) { toast(t().toastAppSettingsSaved(app.name)); refreshAll(); }
       };
       saveRow.appendChild(saveBtn);
       card.appendChild(sGrid);
@@ -818,13 +1117,15 @@ function renderInstalledApps() {
 }
 
 async function loadStore() {
+  const d = t();
   const box = document.getElementById('store-list');
-  box.innerHTML = '<div class="muted">正在拉取应用商店...</div>';
+  box.innerHTML = '<div class="muted">' + escapeHtml(d.storeLoading) + '</div>';
   const data = await apiGet('/api/registry');
   if (!data.ok) {
-    box.innerHTML = '<div class="muted">拉取失败: ' + escapeHtml(data.error || '') + '</div>';
+    box.innerHTML = '<div class="muted">' + escapeHtml(d.storeFail) + escapeHtml(data.error || '') + '</div>';
     return;
   }
+  storeLoaded = true;
   const entries = data.entries || [];
   box.innerHTML = '';
   entries.forEach((e) => {
@@ -835,12 +1136,12 @@ async function loadStore() {
     card.innerHTML = `
       <div class="app-title">${escapeHtml(e.name)} ${rt} <span class="muted">v${escapeHtml(e.version || '0.1.0')} ${mb}</span></div>
       <div class="app-sub">${escapeHtml(e.description || e.subtitle || '')}</div>
-      <div class="row"><button class="primary">一键安装 .lpa</button></div>
+      <div class="row"><button class="primary">${escapeHtml(t().btnOneClickInstall)}</button></div>
     `;
     card.querySelector('button').onclick = async () => {
-      toast('正在下载安装 ' + e.name + '...');
+      toast(t().toastDownloading(e.name));
       const r = await apiPost('/api/apps/install-url', { url: e.download_url, sha256: e.sha256 || null });
-      if (r.ok) { toast('安装成功: ' + e.name); refreshAll(); }
+      if (r.ok) { toast(t().toastInstallOk(e.name)); refreshAll(); }
     };
     box.appendChild(card);
   });
@@ -849,22 +1150,22 @@ async function loadStore() {
 async function installFromUrl() {
   const url = document.getElementById('install-url').value.trim();
   if (!url) return;
-  toast('正在安装...');
+  toast(t().toastInstalling);
   const r = await apiPost('/api/apps/install-url', { url });
-  if (r.ok) { toast('安装成功: ' + (r.manifest?.name || '')); refreshAll(); }
+  if (r.ok) { toast(t().toastInstallOk(r.manifest?.name || '')); refreshAll(); }
 }
 
 async function uploadLpa(file) {
   if (!file) return;
-  toast('正在上传安装 ' + file.name + '...');
+  toast(t().toastUploading(file.name));
   const buf = await file.arrayBuffer();
   const r = await fetch('/api/apps/install-lpa', {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: buf,
   }).then((res) => res.json());
-  if (r.ok) { toast('安装成功: ' + (r.manifest?.name || file.name)); refreshAll(); }
-  else toast('安装失败: ' + (r.error || '未知错误'));
+  if (r.ok) { toast(t().toastInstallOk(r.manifest?.name || file.name)); refreshAll(); }
+  else toast(t().toastInstallFail(r.error));
 }
 
 const dz = document.getElementById('dropzone');

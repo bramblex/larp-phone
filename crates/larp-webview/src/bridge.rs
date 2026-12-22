@@ -4,7 +4,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use larp_phone_protocol::{
-    AppCapabilities, AppManifest, CtrlPipeClient, PHONE_PROTOCOL_VERSION, resolve_webapp_url,
+    AppCapabilities, AppManifest, CtrlPipeClient, LOCALE_ZH_CN, PHONE_PROTOCOL_VERSION,
+    detect_system_locale, resolve_ui_locale, resolve_webapp_url,
 };
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
@@ -45,6 +46,11 @@ pub fn spawn_ctrl_bridge(
         .spawn(move || {
             let mut active_proxy = cfg.initial_proxy.clone();
             let mut last_settings = cfg.initial_settings.clone();
+            let mut active_locale: &'static str = std::env::var("LARP_PHONE_LOCALE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| resolve_ui_locale(&s))
+                .unwrap_or_else(detect_system_locale);
             let mut client = CtrlPipeClient::new(&cfg.ctrl_pipe);
 
             while !shutdown.load(Ordering::Relaxed) {
@@ -93,6 +99,7 @@ pub fn spawn_ctrl_bridge(
                                         &cfg,
                                         &mut active_proxy,
                                         &mut last_settings,
+                                        &mut active_locale,
                                         &mut client,
                                         &proxy,
                                     );
@@ -132,6 +139,7 @@ fn handle_incoming(
     cfg: &CtrlBridgeConfig,
     active_proxy: &mut String,
     last_settings: &mut Value,
+    active_locale: &mut &'static str,
     client: &mut CtrlPipeClient,
     proxy: &EventLoopProxy<WebAppHostEvent>,
 ) {
@@ -150,12 +158,24 @@ fn handle_incoming(
                 .get("input_mode")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !host_version.is_empty() || !features.is_empty() || !input_mode.is_empty() {
+            let locale = val
+                .get("locale")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !locale.is_empty() {
+                *active_locale = resolve_ui_locale(locale);
+            }
+            if !host_version.is_empty()
+                || !features.is_empty()
+                || !input_mode.is_empty()
+                || !locale.is_empty()
+            {
                 let meta_payload = json!({
                     "type": "welcome",
                     "host_version": host_version,
                     "features": features,
                     "input_mode": input_mode,
+                    "locale": locale,
                 });
                 let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&meta_payload)));
             }
@@ -192,7 +212,11 @@ fn handle_incoming(
                         *active_proxy = next_proxy.trim().to_string();
                         let toast = json!({
                             "type": "toast",
-                            "text": "代理已保存，重新打开本应用后生效",
+                            "text": if *active_locale == LOCALE_ZH_CN {
+                                "代理已保存，重新打开本应用后生效"
+                            } else {
+                                "Proxy saved. Reopen app to apply"
+                            },
                             "duration_ms": 2200
                         });
                         let _ = client.send_line(&toast.to_string());
@@ -249,6 +273,16 @@ fn handle_incoming(
                 let payload = json!({
                     "type": "input_mode",
                     "mode": mode,
+                });
+                let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&payload)));
+            }
+        }
+        Some("locale") => {
+            if let Some(loc) = val.get("locale").and_then(|v| v.as_str()) {
+                *active_locale = resolve_ui_locale(loc);
+                let payload = json!({
+                    "type": "locale",
+                    "locale": *active_locale,
                 });
                 let _ = proxy.send_event(WebAppHostEvent::EvalScript(dispatch_js(&payload)));
             }

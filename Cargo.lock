@@ -1442,6 +1442,7 @@ dependencies = [
 name = "larp-launcher"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "larp-phone-protocol",
  "serde",
  "serde_json",
  "tao",

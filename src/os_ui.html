@@ -1176,22 +1176,22 @@
   <div class="tab-pane" id="m-pane-settings">
     <div class="settings-list" id="m-settings-list">
       <div class="setting-row" data-sidx="0">
-        <span>游戏内顶部歌词</span>
+        <span id="ms-lbl-0">游戏内顶部歌词</span>
         <span class="setting-val"><span class="val-chip on" id="ms-lyrics">开启</span></span>
       </div>
       <div class="setting-row" data-sidx="1">
-        <span>播放模式</span>
+        <span id="ms-lbl-1">播放模式</span>
         <span class="setting-val" id="ms-mode">随机播放</span>
       </div>
       <div class="setting-row" data-sidx="2">
-        <span>音乐音量</span>
+        <span id="ms-lbl-2">音乐音量</span>
         <span class="setting-val">
           <span class="vol-bar"><span class="vol-bar-fill" id="ms-vol-bar" style="width:25%"></span></span>
           <span id="ms-vol">25%</span>
         </span>
       </div>
       <div class="setting-row" data-sidx="3">
-        <span>重新扫描本地曲库</span>
+        <span id="ms-lbl-3">重新扫描本地曲库</span>
         <span class="setting-val" id="ms-count">0 首</span>
       </div>
     </div>
@@ -1284,21 +1284,200 @@
   let lastGridKey = '';
   let lastLoadingIconKey = '';
 
+  const I18N = {
+    'zh-CN': {
+      musicIdle: '音乐待机',
+      playing: '正在播放',
+      noLocalMusic: '未找到本地音乐',
+      noLyrics: '暂无歌词',
+      tabPlayer: '播放器',
+      tabSettings: '设置',
+      msLyrics: '游戏内顶部歌词',
+      msMode: '播放模式',
+      msVolume: '音乐音量',
+      msRescan: '重新扫描本地曲库',
+      tracksUnit: (n) => n + ' 首',
+      on: '开启',
+      off: '关闭',
+      dnd: '勿扰',
+      modeShuffle: '随机播放',
+      modeSingle: '单曲循环',
+      modeList: '列表循环',
+      hintOpen: '打开',
+      hintPlayPause: '播停',
+      hintNext: '切歌',
+      hintExit: '退出',
+      hintPlay: '播放',
+      hintBack: '返回',
+      hintBackList: '返回列表',
+      hintToggle: '切换',
+      hintAdjust: '调节',
+      hintTune: '微调',
+      hintTab: '切页',
+      hintConfirm: '确认',
+      hintParams: '调参',
+      hintStop: '结束',
+      settingsTitle: '设置',
+      tabOverlay: '胶囊',
+      tabSystem: '系统',
+      tabApps: '应用',
+      quickSettings: '快捷设置',
+      ovEnabled: '游戏内 Overlay',
+      ovNotifs: 'App 通知弹窗',
+      ovAnchor: '胶囊锚点',
+      ovScale: '胶囊大小',
+      ovOffX: '水平偏移 X',
+      ovOffY: '垂直偏移 Y',
+      ovReset: '重置默认位置',
+      pressReset: (a) => '按 ' + a + ' 重置',
+      sysTheme: '壁纸主题',
+      sysLang: '界面语言',
+      langAuto: (eff) => '自动 (' + (eff === 'zh-CN' ? '中文' : 'EN') + ')',
+      langZh: '简体中文',
+      langEn: 'English',
+      sysPreferPhone: '默认打开 LarpPhone',
+      sysProfile: '场景配置集',
+      sysClearBadges: '清空通知红点',
+      pressClear: (a) => '按 ' + a + ' 清空',
+      appsRescan: '重新扫描已装应用',
+      pressScan: (a) => '按 ' + a + ' 扫描',
+      appRunning: '运行中',
+      appParams: '调参 ›',
+      appReady: '就绪',
+      appDisabled: '已禁用',
+      loadingTitle: '正在启动...',
+      loadingSub: '正在启动应用...',
+      holdForceHome: '长按强制返回桌面',
+      holdToHome: '按住返回桌面',
+      kbmA: '左键/↵',
+      kbmB: '右键/⌫',
+      kbmToggle: '中键/C',
+      kbmAText: '左键/Enter',
+      kbmIdleMusic: '按 R 播放 · F 切歌',
+      padIdleMusic: '按 X 播放 · Y 切歌',
+      anchors: {
+        top_center: '中上',
+        top_left: '左上',
+        top_right: '右上',
+        bottom_center: '中下',
+        bottom_left: '左下',
+        bottom_right: '右下',
+      },
+      themes: {
+        sunset: 'Leonida 日落',
+        midnight: 'Vice 午夜',
+        gold: 'Keys 海岸金',
+      },
+    },
+    'en-US': {
+      musicIdle: 'Music Idle',
+      playing: 'Now Playing',
+      noLocalMusic: 'No Local Tracks Found',
+      noLyrics: 'No Lyrics',
+      tabPlayer: 'Player',
+      tabSettings: 'Settings',
+      msLyrics: 'In-Game Lyric Bar',
+      msMode: 'Playback Mode',
+      msVolume: 'Music Volume',
+      msRescan: 'Rescan Music Library',
+      tracksUnit: (n) => n + (n === 1 ? ' track' : ' tracks'),
+      on: 'ON',
+      off: 'OFF',
+      dnd: 'DND',
+      modeShuffle: 'Shuffle',
+      modeSingle: 'Repeat One',
+      modeList: 'Repeat All',
+      hintOpen: 'Open',
+      hintPlayPause: 'Play/Pause',
+      hintNext: 'Next',
+      hintExit: 'Exit',
+      hintPlay: 'Play',
+      hintBack: 'Back',
+      hintBackList: 'Back',
+      hintToggle: 'Toggle',
+      hintAdjust: 'Adjust',
+      hintTune: 'Tune',
+      hintTab: 'Tabs',
+      hintConfirm: 'Select',
+      hintParams: 'Config',
+      hintStop: 'Stop',
+      settingsTitle: 'SETTINGS',
+      tabOverlay: 'HUD',
+      tabSystem: 'System',
+      tabApps: 'Apps',
+      quickSettings: 'Quick Settings',
+      ovEnabled: 'In-Game Overlay',
+      ovNotifs: 'App Notifications',
+      ovAnchor: 'HUD Anchor',
+      ovScale: 'HUD Scale',
+      ovOffX: 'Offset X',
+      ovOffY: 'Offset Y',
+      ovReset: 'Reset Position',
+      pressReset: (a) => 'Press ' + a + ' Reset',
+      sysTheme: 'Wallpaper Theme',
+      sysLang: 'Language',
+      langAuto: (eff) => 'Auto (' + (eff === 'zh-CN' ? '中文' : 'EN') + ')',
+      langZh: '简体中文',
+      langEn: 'English',
+      sysPreferPhone: 'Default to LarpPhone',
+      sysProfile: 'Profile Set',
+      sysClearBadges: 'Clear Unread Badges',
+      pressClear: (a) => 'Press ' + a + ' Clear',
+      appsRescan: 'Rescan Installed Apps',
+      pressScan: (a) => 'Press ' + a + ' Scan',
+      appRunning: 'LIVE',
+      appParams: 'Edit ›',
+      appReady: 'Ready',
+      appDisabled: 'Disabled',
+      loadingTitle: 'Launching...',
+      loadingSub: 'Launching app...',
+      holdForceHome: 'Hold to Force Home',
+      holdToHome: 'Hold to Return Home',
+      kbmA: 'LMB/↵',
+      kbmB: 'RMB/⌫',
+      kbmToggle: 'MMB/C',
+      kbmAText: 'LMB/Enter',
+      kbmIdleMusic: 'Press R Play · F Next',
+      padIdleMusic: 'Press X Play · Y Next',
+      anchors: {
+        top_center: 'Top Center',
+        top_left: 'Top Left',
+        top_right: 'Top Right',
+        bottom_center: 'Bottom Center',
+        bottom_left: 'Bottom Left',
+        bottom_right: 'Bottom Right',
+      },
+      themes: {
+        sunset: 'Leonida Sunset',
+        midnight: 'Vice Midnight',
+        gold: 'Keys Coastal Gold',
+      },
+    },
+  };
+
+  function getLocale(st) {
+    return st && st.locale === 'en-US' ? 'en-US' : 'zh-CN';
+  }
+  function dict(st) {
+    return I18N[getLocale(st)] || I18N['zh-CN'];
+  }
+
   function glyphs(st) {
+    const t = dict(st);
     const kbm = st && st.input_mode === 'kbm';
     return kbm
       ? {
-          a: '<span class="btn-glyph btn-cap">左键/↵</span>',
-          b: '<span class="btn-glyph btn-cap">右键/⌫</span>',
+          a: '<span class="btn-glyph btn-cap">' + t.kbmA + '</span>',
+          b: '<span class="btn-glyph btn-cap">' + t.kbmB + '</span>',
           x: '<span class="btn-glyph btn-cap">R</span>',
           y: '<span class="btn-glyph btn-cap">F</span>',
           lb: 'Q',
           rb: 'E',
           lbrb: '<span class="btn-glyph btn-cap">Q/E</span>',
           lr: '<span class="btn-glyph btn-cap">←→</span>',
-          toggle: '<span class="btn-glyph btn-cap">中键/C</span>',
-          aText: '左键/Enter',
-          idleMusic: '按 R 播放 · F 切歌',
+          toggle: '<span class="btn-glyph btn-cap">' + t.kbmToggle + '</span>',
+          aText: t.kbmAText,
+          idleMusic: t.kbmIdleMusic,
         }
       : {
           a: '<span class="btn-glyph btn-a">A</span>',
@@ -1311,7 +1490,7 @@
           lr: '<span class="btn-glyph btn-cap">←→</span>',
           toggle: '<span class="btn-glyph btn-cap">R3</span>',
           aText: 'A',
-          idleMusic: '按 X 播放 · Y 切歌',
+          idleMusic: t.padIdleMusic,
         };
   }
 
@@ -1321,10 +1500,10 @@
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
   }
 
-  function modeLabel(m) {
-    if (m === 'shuffle') return '随机播放';
-    if (m === 'single') return '单曲循环';
-    return '列表循环';
+  function modeLabel(m, t) {
+    if (m === 'shuffle') return t.modeShuffle;
+    if (m === 'single') return t.modeSingle;
+    return t.modeList;
   }
 
   function makeFallbackGlyph(container, isMusic, isSettings, label) {
@@ -1429,29 +1608,37 @@
       }
     }
 
+    const t = dict(st);
     const g = glyphs(st);
     const m = st.music || {};
     const trackTitle = (m.title || m.current_title || '').trim();
     const isPlaying = Boolean(m.playing ?? m.is_playing);
-    $('d-m-title').textContent = trackTitle || '音乐待机';
+    $('d-m-title').textContent = trackTitle || t.musicIdle;
     const curLyric = Array.isArray(m.lyrics) && m.current_lyric_idx != null && m.lyrics[m.current_lyric_idx]
       ? m.lyrics[m.current_lyric_idx].text
-      : (isPlaying ? (m.artist || '正在播放') : g.idleMusic);
+      : (isPlaying ? (m.artist || t.playing) : g.idleMusic);
     $('d-m-lyric').textContent = curLyric;
     $('d-vinyl').classList.toggle('spinning', isPlaying);
     $('d-eq').classList.toggle('playing', isPlaying);
     $('d-st-music').classList.toggle('playing', isPlaying);
     $('d-hint-bar').innerHTML =
-      '<div class="hint-item">' + g.a + '打开</div>' +
-      '<div class="hint-item">' + g.x + '播停</div>' +
-      '<div class="hint-item">' + g.y + '切歌</div>' +
-      '<div class="hint-item">' + g.toggle + '退出</div>';
+      '<div class="hint-item">' + g.a + t.hintOpen + '</div>' +
+      '<div class="hint-item">' + g.x + t.hintPlayPause + '</div>' +
+      '<div class="hint-item">' + g.y + t.hintNext + '</div>' +
+      '<div class="hint-item">' + g.toggle + t.hintExit + '</div>';
   }
 
   function renderMusic(st) {
+    const t = dict(st);
     const g = glyphs(st);
     $('m-lb-glyph').textContent = g.lb;
     $('m-rb-glyph').textContent = g.rb;
+    $('m-tab-player').textContent = t.tabPlayer;
+    $('m-tab-settings').textContent = t.tabSettings;
+    $('ms-lbl-0').textContent = t.msLyrics;
+    $('ms-lbl-1').textContent = t.msMode;
+    $('ms-lbl-2').textContent = t.msVolume;
+    $('ms-lbl-3').textContent = t.msRescan;
     const m = st.music || {};
     const tab = st.music_tab === 'settings' ? 'settings' : 'player';
     const isSettings = tab === 'settings';
@@ -1464,10 +1651,10 @@
     const hintBar = $('m-hint-bar');
     if (isSettings) {
       hintBar.innerHTML =
-        '<div class="hint-item">' + g.a + '切换</div>' +
-        '<div class="hint-item">' + g.lr + '调节</div>' +
-        '<div class="hint-item">' + g.lbrb + '切页</div>' +
-        '<div class="hint-item">' + g.b + '返回</div>';
+        '<div class="hint-item">' + g.a + t.hintToggle + '</div>' +
+        '<div class="hint-item">' + g.lr + t.hintAdjust + '</div>' +
+        '<div class="hint-item">' + g.lbrb + t.hintTab + '</div>' +
+        '<div class="hint-item">' + g.b + t.hintBack + '</div>';
       const sFocus = Number(st.music_settings_focus ?? 0);
       const rows = $('m-settings-list').children;
       for (let i = 0; i < rows.length; i += 1) {
@@ -1475,26 +1662,26 @@
       }
       const showLyrics = st.overlay_show_lyrics !== false;
       const lyrEl = $('ms-lyrics');
-      lyrEl.textContent = showLyrics ? '开启' : '关闭';
+      lyrEl.textContent = showLyrics ? t.on : t.off;
       lyrEl.className = 'val-chip ' + (showLyrics ? 'on' : 'off');
-      $('ms-mode').textContent = modeLabel(m.mode);
+      $('ms-mode').textContent = modeLabel(m.mode, t);
       const vol = Math.max(0, Math.min(100, Number(m.volume ?? 25)));
       $('ms-vol').textContent = vol + '%';
       $('ms-vol-bar').style.width = vol + '%';
       const cnt = m.track_count ?? (Array.isArray(m.tracks) ? m.tracks.length : 0);
-      $('ms-count').textContent = cnt + ' 首';
+      $('ms-count').textContent = t.tracksUnit(cnt);
       return;
     }
 
     hintBar.innerHTML =
-      '<div class="hint-item">' + g.a + '播放</div>' +
-      '<div class="hint-item">' + g.x + '播停</div>' +
-      '<div class="hint-item">' + g.lr + '切歌</div>' +
-      '<div class="hint-item">' + g.b + '返回</div>';
+      '<div class="hint-item">' + g.a + t.hintPlay + '</div>' +
+      '<div class="hint-item">' + g.x + t.hintPlayPause + '</div>' +
+      '<div class="hint-item">' + g.lr + t.hintNext + '</div>' +
+      '<div class="hint-item">' + g.b + t.hintBack + '</div>';
 
     const trackTitle = (m.title || m.current_title || '').trim();
     const isPlaying = Boolean(m.playing ?? m.is_playing);
-    $('m-title').textContent = trackTitle || '未找到本地音乐';
+    $('m-title').textContent = trackTitle || t.noLocalMusic;
     $('m-vinyl').classList.toggle('spinning', isPlaying);
 
     const tracks = Array.isArray(m.tracks) ? m.tracks : [];
@@ -1511,7 +1698,7 @@
     if (!lyrics.length) {
       const empty = document.createElement('div');
       empty.className = 'lyric-line';
-      empty.textContent = '暂无歌词';
+      empty.textContent = t.noLyrics;
       lyricsBox.appendChild(empty);
     } else {
       const cur = m.current_lyric_idx ?? 0;
@@ -1542,20 +1729,6 @@
     }
   }
 
-  const ANCHOR_LABELS = {
-    top_center: '中上',
-    top_left: '左上',
-    top_right: '右上',
-    bottom_center: '中下',
-    bottom_left: '左下',
-    bottom_right: '右下',
-  };
-  const THEME_LABELS = {
-    sunset: 'Leonida 日落',
-    midnight: 'Vice 午夜',
-    gold: 'Keys 海岸金',
-  };
-
   function makeSettingRow(label, valHtml, focused) {
     const row = document.createElement('div');
     row.className = 'setting-row' + (focused ? ' focused' : '');
@@ -1570,12 +1743,23 @@
     return row;
   }
 
-  function chipHtml(on, onText, offText) {
-    return '<span class="val-chip ' + (on ? 'on' : 'off') + '">' + (on ? (onText || '开启') : (offText || '关闭')) + '</span>';
+  function chipHtml(on, onText, offText, t) {
+    return '<span class="val-chip ' + (on ? 'on' : 'off') + '">' + (on ? (onText || (t ? t.on : 'ON')) : (offText || (t ? t.off : 'OFF'))) + '</span>';
+  }
+
+  function langValueLabel(pref, eff, t) {
+    if (pref === 'zh-CN') return t.langZh;
+    if (pref === 'en-US') return t.langEn;
+    return t.langAuto(eff);
   }
 
   function renderSettings(st) {
+    const t = dict(st);
     const g = glyphs(st);
+    $('s-title').textContent = t.settingsTitle;
+    $('s-tab-overlay').textContent = t.tabOverlay;
+    $('s-tab-system').textContent = t.tabSystem;
+    $('s-tab-apps').textContent = t.tabApps;
     $('s-lb-glyph').textContent = g.lb;
     $('s-rb-glyph').textContent = g.rb;
     $('s-clock').textContent = st.clock || '12:00';
@@ -1590,7 +1774,7 @@
     if (s.app_detail) {
       tabBar.style.display = 'none';
       detailHead.style.display = 'block';
-      detailHead.textContent = (s.app_detail.name || s.app_detail.id) + ' · 快捷设置';
+      detailHead.textContent = (s.app_detail.name || s.app_detail.id) + ' · ' + t.quickSettings;
       const fields = Array.isArray(s.app_detail.fields) ? s.app_detail.fields : [];
       const fFocus = Number(s.app_detail.focus ?? 0);
       const winSize = 7;
@@ -1600,16 +1784,16 @@
         const f = fields[i];
         let valHtml = '';
         if (f.type === 'bool') {
-          valHtml = chipHtml(Boolean(f.value));
+          valHtml = chipHtml(Boolean(f.value), t.on, t.off, t);
         } else {
           valHtml = String(f.value ?? '');
         }
         list.appendChild(makeSettingRow(f.label || f.key, valHtml, i === fFocus));
       }
       hintBar.innerHTML =
-        '<div class="hint-item">' + g.a + '切换</div>' +
-        '<div class="hint-item">' + g.lr + '调节</div>' +
-        '<div class="hint-item">' + g.b + '返回列表</div>';
+        '<div class="hint-item">' + g.a + t.hintToggle + '</div>' +
+        '<div class="hint-item">' + g.lr + t.hintAdjust + '</div>' +
+        '<div class="hint-item">' + g.b + t.hintBackList + '</div>';
       return;
     }
 
@@ -1624,33 +1808,35 @@
     if (tab === 'overlay') {
       const ov = s.overlay || {};
       const rows = [
-        ['游戏内 Overlay', chipHtml(ov.enabled !== false)],
-        ['App 通知弹窗', chipHtml(ov.show_notifications !== false, '开启', '勿扰')],
-        ['胶囊锚点', ANCHOR_LABELS[ov.anchor] || '中上'],
-        ['胶囊大小', (ov.scale_pct ?? 100) + '%'],
-        ['水平偏移 X', (ov.offset_x ?? 0) + ' px'],
-        ['垂直偏移 Y', (ov.offset_y ?? 16) + ' px'],
-        ['重置默认位置', '按 ' + g.aText + ' 重置'],
+        [t.ovEnabled, chipHtml(ov.enabled !== false, t.on, t.off, t)],
+        [t.ovNotifs, chipHtml(ov.show_notifications !== false, t.on, t.dnd, t)],
+        [t.ovAnchor, t.anchors[ov.anchor] || t.anchors.top_center],
+        [t.ovScale, (ov.scale_pct ?? 100) + '%'],
+        [t.ovOffX, (ov.offset_x ?? 0) + ' px'],
+        [t.ovOffY, (ov.offset_y ?? 16) + ' px'],
+        [t.ovReset, t.pressReset(g.aText)],
       ];
       rows.forEach(([lbl, v], idx) => list.appendChild(makeSettingRow(lbl, v, idx === focus)));
       hintBar.innerHTML =
-        '<div class="hint-item">' + g.a + '切换</div>' +
-        '<div class="hint-item">' + g.lr + '微调</div>' +
-        '<div class="hint-item">' + g.lbrb + '切页</div>' +
-        '<div class="hint-item">' + g.b + '返回</div>';
+        '<div class="hint-item">' + g.a + t.hintToggle + '</div>' +
+        '<div class="hint-item">' + g.lr + t.hintTune + '</div>' +
+        '<div class="hint-item">' + g.lbrb + t.hintTab + '</div>' +
+        '<div class="hint-item">' + g.b + t.hintBack + '</div>';
     } else if (tab === 'system') {
+      const effLoc = getLocale(st);
       const rows = [
-        ['壁纸主题', THEME_LABELS[s.theme] || 'Leonida 日落'],
-        ['默认打开 LarpPhone', chipHtml(Boolean(s.prefer_phone_on_open))],
-        ['场景配置集', String(s.active_profile || 'default')],
-        ['清空通知红点', '按 ' + g.aText + ' 清空'],
+        [t.sysTheme, t.themes[s.theme] || t.themes.sunset],
+        [t.sysLang, langValueLabel(s.locale_pref || st.locale_pref || 'auto', effLoc, t)],
+        [t.sysPreferPhone, chipHtml(Boolean(s.prefer_phone_on_open), t.on, t.off, t)],
+        [t.sysProfile, String(s.active_profile || 'default')],
+        [t.sysClearBadges, t.pressClear(g.aText)],
       ];
       rows.forEach(([lbl, v], idx) => list.appendChild(makeSettingRow(lbl, v, idx === focus)));
       hintBar.innerHTML =
-        '<div class="hint-item">' + g.a + '确认</div>' +
-        '<div class="hint-item">' + g.lr + '切换</div>' +
-        '<div class="hint-item">' + g.lbrb + '切页</div>' +
-        '<div class="hint-item">' + g.b + '返回</div>';
+        '<div class="hint-item">' + g.a + t.hintConfirm + '</div>' +
+        '<div class="hint-item">' + g.lr + t.hintToggle + '</div>' +
+        '<div class="hint-item">' + g.lbrb + t.hintTab + '</div>' +
+        '<div class="hint-item">' + g.b + t.hintBack + '</div>';
     } else {
       const apps = Array.isArray(s.apps) ? s.apps : [];
       const total = apps.length + 1;
@@ -1659,31 +1845,32 @@
       const winEnd = Math.min(total, winStart + winSize);
       for (let i = winStart; i < winEnd; i += 1) {
         if (i === apps.length) {
-          list.appendChild(makeSettingRow('重新扫描已装应用', '按 ' + g.aText + ' 扫描', i === focus));
+          list.appendChild(makeSettingRow(t.appsRescan, t.pressScan(g.aText), i === focus));
         } else {
           const a = apps[i];
           const tags = [];
-          if (a.connected) tags.push('<span class="run-pill">运行中</span>');
-          if (a.editable_count > 0) tags.push('调参 ›');
-          else tags.push(a.enabled ? '就绪' : '已禁用');
+          if (a.connected) tags.push('<span class="run-pill">' + t.appRunning + '</span>');
+          if (a.editable_count > 0) tags.push(t.appParams);
+          else tags.push(a.enabled ? t.appReady : t.appDisabled);
           list.appendChild(makeSettingRow(a.name || a.id, tags.join(' '), i === focus));
         }
       }
       hintBar.innerHTML =
-        '<div class="hint-item">' + g.a + '调参</div>' +
-        '<div class="hint-item">' + g.x + '结束</div>' +
-        '<div class="hint-item">' + g.lbrb + '切页</div>' +
-        '<div class="hint-item">' + g.b + '返回</div>';
+        '<div class="hint-item">' + g.a + t.hintParams + '</div>' +
+        '<div class="hint-item">' + g.x + t.hintStop + '</div>' +
+        '<div class="hint-item">' + g.lbrb + t.hintTab + '</div>' +
+        '<div class="hint-item">' + g.b + t.hintBack + '</div>';
     }
   }
 
   function renderLoading(st) {
+    const t = dict(st);
     const g = glyphs(st);
     $('l-clock').textContent = st.clock || '12:00';
     $('l-st-music').classList.toggle('playing', Boolean(st.music_playing));
-    const name = st.loading_name || '正在启动...';
+    const name = st.loading_name || t.loadingTitle;
     $('l-title').textContent = name;
-    $('l-sub').textContent = st.loading_status || '正在启动应用...';
+    $('l-sub').textContent = st.loading_status || t.loadingSub;
     $('l-spinner').style.setProperty('--loading-accent', st.loading_accent || '#ff2e93');
 
     const iconKey = (st.loading_id || '') + '|' + (st.loading_has_icon ? '1' : '0') + '|' + name;
@@ -1701,16 +1888,17 @@
       }
     }
 
-    $('l-hint').innerHTML = g.toggle + '长按强制返回桌面';
+    $('l-hint').innerHTML = g.toggle + t.holdForceHome;
   }
 
   function renderOverlays(st) {
+    const t = dict(st);
     const g = glyphs(st);
     const holdCard = $('ov-hold');
     if (typeof st.hold_progress === 'number' && st.hold_progress > 0) {
       const pct = Math.round(Math.max(0, Math.min(1, st.hold_progress)) * 100);
       holdCard.classList.add('show');
-      $('ov-hold-label').innerHTML = g.toggle + '按住返回桌面';
+      $('ov-hold-label').innerHTML = g.toggle + t.holdToHome;
       $('ov-hold-pct').textContent = pct + '%';
       $('ov-hold-fill').style.width = pct + '%';
     } else {

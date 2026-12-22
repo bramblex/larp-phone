@@ -70,6 +70,29 @@
   }
   .countdown-bar.show { display: flex; }
   .countdown-bar .cd-hint { color: rgba(248, 250, 252, 0.72); font-weight: 600; }
+  .hero-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .lang-select {
+    height: 29px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    outline: none;
+    cursor: pointer;
+  }
+  .lang-select option {
+    background: #141120;
+    color: #f8fafc;
+  }
   .ver-pill {
     padding: 6px 12px;
     border-radius: 999px;
@@ -303,19 +326,26 @@
   <header class="hero">
     <div>
       <div class="brand-title">GRAND THEFT AUTO VI</div>
-      <div class="brand-sub">LarpPhone 启动器 · Leonida 原生 WebView2</div>
+      <div class="brand-sub" id="brand-sub">LarpPhone 启动器 · Leonida 原生 WebView2</div>
     </div>
-    <div class="ver-pill" id="ver-pill">正在加载...</div>
+    <div class="hero-right">
+      <select class="lang-select" id="lang-select" title="Language">
+        <option value="auto" id="opt-lang-auto">自动</option>
+        <option value="zh-CN">中文</option>
+        <option value="en-US">EN</option>
+      </select>
+      <div class="ver-pill" id="ver-pill">正在加载...</div>
+    </div>
   </header>
 
   <div class="countdown-bar" id="countdown-bar">
     <span id="countdown-text">3 秒后自动按上次预设启动</span>
-    <span class="cd-hint">点击窗口任意位置取消倒计时</span>
+    <span class="cd-hint" id="countdown-hint">点击窗口任意位置取消倒计时</span>
   </div>
 
   <section class="card">
     <div class="sec-head">
-      <div class="sec-title">游戏本体目录 (game_scarlett_master.exe)</div>
+      <div class="sec-title" id="sec-dir-title">游戏本体目录 (game_scarlett_master.exe)</div>
       <div class="status-badge warn" id="game-badge">未配置</div>
     </div>
     <div class="dir-row">
@@ -326,33 +356,33 @@
 
   <section class="card">
     <div class="sec-head">
-      <div class="sec-title">主机运行预设</div>
+      <div class="sec-title" id="sec-preset-title">主机运行预设</div>
       <div class="status-badge ok" id="running-badge" style="display:none">游戏运行中</div>
     </div>
     <div class="presets">
       <button class="preset-card active" id="preset-s" data-preset="series-s">
         <div class="preset-top">
           <span class="preset-name">Xbox Series S</span>
-          <span class="preset-tag">推荐</span>
+          <span class="preset-tag" id="tag-s">推荐</span>
         </div>
-        <div class="preset-desc">显存占用更低，启动更稳，适合大多数 PC 配置。</div>
+        <div class="preset-desc" id="desc-s">显存占用更低，启动更稳，适合大多数 PC 配置。</div>
       </button>
       <button class="preset-card" id="preset-x" data-preset="series-x">
         <div class="preset-top">
           <span class="preset-name">Xbox Series X</span>
-          <span class="preset-tag x">高规格</span>
+          <span class="preset-tag x" id="tag-x">高规格</span>
         </div>
-        <div class="preset-desc">更高主机目标规格，适合大显存显卡尝试。</div>
+        <div class="preset-desc" id="desc-x">更高主机目标规格，适合大显存显卡尝试。</div>
       </button>
     </div>
     <div class="toggles">
       <label class="chk">
         <input type="checkbox" id="chk-skip-intro" checked />
-        <span>跳过开场直达主菜单 (-skipToIIS)</span>
+        <span id="lbl-skip-intro">跳过开场直达主菜单 (-skipToIIS)</span>
       </label>
       <label class="chk">
         <input type="checkbox" id="chk-phone" checked />
-        <span>随游戏自动启动 LarpPhone</span>
+        <span id="lbl-phone">随游戏自动启动 LarpPhone</span>
       </label>
     </div>
   </section>
@@ -378,10 +408,77 @@
     last_preset: 'series-s',
     skip_intro: true,
     enable_phone: true,
+    locale: 'zh-CN',
+    locale_pref: 'auto',
     shortcut_status: 'missing',
     larp_running: false,
     has_phone_exe: true,
   };
+
+  const I18N = {
+    'zh-CN': {
+      brandSub: 'LarpPhone 启动器 · Leonida 原生 WebView2',
+      optLangAuto: '自动',
+      countdownHint: '点击窗口任意位置取消倒计时',
+      countdownText: (sec, preset) => `${sec} 秒后自动按上次预设启动（${preset}）`,
+      secDirTitle: '游戏本体目录 (game_scarlett_master.exe)',
+      dirPlaceholder: '点击右侧按钮选择 GTA VI 游戏本体文件夹',
+      btnPickDir: '选择游戏目录',
+      badgeReady: '✓ 已就绪',
+      badgeMissingExe: '未检测到主程序',
+      badgeUnset: '未配置',
+      secPresetTitle: '主机运行预设',
+      runningBadge: '游戏运行中',
+      tagS: '推荐',
+      descS: '显存占用更低，启动更稳，适合大多数 PC 配置。',
+      tagX: '高规格',
+      descX: '更高主机目标规格，适合大显存显卡尝试。',
+      lblSkipIntro: '跳过开场直达主菜单 (-skipToIIS)',
+      lblPhone: '随游戏自动启动 LarpPhone',
+      btnLaunching: '正在启动游戏...',
+      btnRunning: '游戏正在运行中',
+      btnNeedDir: '请先选择 GTA VI 游戏目录',
+      btnLaunchCountdown: (sec, preset) => `▶ 继续上次启动（${sec}s · ${preset}）`,
+      btnLaunch: (preset) => `▶ 启动游戏（${preset}）`,
+      btnManager: '📱 LarpPhone 管理窗口',
+      scMatches: '✓ 桌面图标已创建（点击重建）',
+      scElsewhere: '🖥️ 更新桌面图标指向当前目录',
+      scCreate: '🖥️ 一键创建桌面图标',
+    },
+    'en-US': {
+      brandSub: 'LarpPhone Launcher · Leonida Native WebView2',
+      optLangAuto: 'Auto',
+      countdownHint: 'Click anywhere in window to cancel',
+      countdownText: (sec, preset) => `Auto-launching last preset (${preset}) in ${sec}s`,
+      secDirTitle: 'Game Directory (game_scarlett_master.exe)',
+      dirPlaceholder: 'Click the button to select your GTA VI game root folder',
+      btnPickDir: 'Browse Folder',
+      badgeReady: '✓ Ready',
+      badgeMissingExe: 'Executable Missing',
+      badgeUnset: 'Not Set',
+      secPresetTitle: 'Console Target Preset',
+      runningBadge: 'Game Running',
+      tagS: 'Recommended',
+      descS: 'Lower VRAM footprint and higher stability for most PC setups.',
+      tagX: 'High Spec',
+      descX: 'Higher console target profile for high-VRAM GPUs.',
+      lblSkipIntro: 'Skip intro directly to menu (-skipToIIS)',
+      lblPhone: 'Auto-launch LarpPhone with game',
+      btnLaunching: 'Launching Game...',
+      btnRunning: 'Game Is Running',
+      btnNeedDir: 'Select GTA VI Game Folder First',
+      btnLaunchCountdown: (sec, preset) => `▶ Resume Last Preset (${sec}s · ${preset})`,
+      btnLaunch: (preset) => `▶ Launch Game (${preset})`,
+      btnManager: '📱 LarpPhone Manager',
+      scMatches: '✓ Desktop Shortcut Ready (Rebuild)',
+      scElsewhere: '🖥️ Update Desktop Shortcut Target',
+      scCreate: '🖥️ Create Desktop Shortcut',
+    },
+  };
+
+  function dict() {
+    return I18N[state.locale === 'en-US' ? 'en-US' : 'zh-CN'];
+  }
   let toastTimer = null;
   let countdownSec = 3;
   let countdownActive = false;
@@ -410,12 +507,13 @@
     cancelCountdown();
     launching = true;
     $('btn-launch').disabled = true;
-    $('btn-launch').textContent = '正在启动游戏...';
+    $('btn-launch').textContent = dict().btnLaunching;
     post({
       type: 'launch',
       last_preset: state.last_preset,
       skip_intro: state.skip_intro,
       enable_phone: state.enable_phone,
+      locale_pref: state.locale_pref,
     });
   }
 
@@ -463,6 +561,24 @@
   }
 
   function render() {
+    const t = dict();
+    document.documentElement.lang = state.locale === 'en-US' ? 'en-US' : 'zh-CN';
+    $('brand-sub').textContent = t.brandSub;
+    $('opt-lang-auto').textContent = t.optLangAuto;
+    $('lang-select').value = state.locale_pref || 'auto';
+    $('countdown-hint').textContent = t.countdownHint;
+    $('sec-dir-title').textContent = t.secDirTitle;
+    $('btn-pick-dir').textContent = t.btnPickDir;
+    $('sec-preset-title').textContent = t.secPresetTitle;
+    $('running-badge').textContent = t.runningBadge;
+    $('tag-s').textContent = t.tagS;
+    $('desc-s').textContent = t.descS;
+    $('tag-x').textContent = t.tagX;
+    $('desc-x').textContent = t.descX;
+    $('lbl-skip-intro').textContent = t.lblSkipIntro;
+    $('lbl-phone').textContent = t.lblPhone;
+    $('btn-manager').textContent = t.btnManager;
+
     $('ver-pill').textContent = state.build_label || 'LarpPhone Launcher';
 
     const dirEl = $('game-dir');
@@ -470,16 +586,16 @@
       dirEl.textContent = state.game_dir;
       dirEl.classList.remove('empty');
     } else {
-      dirEl.textContent = '点击右侧按钮选择 GTA VI 游戏本体文件夹';
+      dirEl.textContent = t.dirPlaceholder;
       dirEl.classList.add('empty');
     }
 
     const badge = $('game-badge');
     if (state.game_dir_valid) {
-      badge.textContent = '✓ 已就绪';
+      badge.textContent = t.badgeReady;
       badge.className = 'status-badge ok';
     } else {
-      badge.textContent = state.game_dir ? '未检测到主程序' : '未配置';
+      badge.textContent = state.game_dir ? t.badgeMissingExe : t.badgeUnset;
       badge.className = 'status-badge warn';
     }
 
@@ -492,42 +608,42 @@
     const runBadge = $('running-badge');
     runBadge.style.display = state.larp_running ? 'inline-block' : 'none';
 
+    const presetLabel = isX ? 'Xbox Series X' : 'Xbox Series S';
     const cdBar = $('countdown-bar');
     if (countdownActive && state.game_dir_valid && !state.larp_running) {
       cdBar.classList.add('show');
-      $('countdown-text').textContent = `${countdownSec} 秒后自动按上次预设启动（${isX ? 'Xbox Series X' : 'Xbox Series S'}）`;
+      $('countdown-text').textContent = t.countdownText(countdownSec, presetLabel);
     } else {
       cdBar.classList.remove('show');
     }
 
     const launchBtn = $('btn-launch');
-    const presetLabel = isX ? 'Xbox Series X' : 'Xbox Series S';
     if (launching) {
       launchBtn.disabled = true;
-      launchBtn.textContent = '正在启动游戏...';
+      launchBtn.textContent = t.btnLaunching;
     } else if (state.larp_running) {
       launchBtn.disabled = true;
-      launchBtn.textContent = '游戏正在运行中';
+      launchBtn.textContent = t.btnRunning;
     } else if (!state.game_dir_valid) {
       launchBtn.disabled = true;
-      launchBtn.textContent = '请先选择 GTA VI 游戏目录';
+      launchBtn.textContent = t.btnNeedDir;
     } else if (countdownActive) {
       launchBtn.disabled = false;
-      launchBtn.textContent = `▶ 继续上次启动（${countdownSec}s · ${presetLabel}）`;
+      launchBtn.textContent = t.btnLaunchCountdown(countdownSec, presetLabel);
     } else {
       launchBtn.disabled = false;
-      launchBtn.textContent = `▶ 启动游戏（${presetLabel}）`;
+      launchBtn.textContent = t.btnLaunch(presetLabel);
     }
 
     $('btn-manager').disabled = !state.has_phone_exe;
 
     const scBtn = $('btn-shortcut');
     if (state.shortcut_status === 'matches') {
-      scBtn.textContent = '✓ 桌面图标已创建（点击重建）';
+      scBtn.textContent = t.scMatches;
     } else if (state.shortcut_status === 'elsewhere') {
-      scBtn.textContent = '🖥️ 更新桌面图标指向当前目录';
+      scBtn.textContent = t.scElsewhere;
     } else {
-      scBtn.textContent = '🖥️ 一键创建桌面图标';
+      scBtn.textContent = t.scCreate;
     }
   }
 
@@ -537,8 +653,18 @@
       last_preset: state.last_preset,
       skip_intro: state.skip_intro,
       enable_phone: state.enable_phone,
+      locale_pref: state.locale_pref,
     });
   }
+
+  $('lang-select').addEventListener('change', (e) => {
+    state.locale_pref = e.target.value || 'auto';
+    if (state.locale_pref === 'zh-CN' || state.locale_pref === 'en-US') {
+      state.locale = state.locale_pref;
+    }
+    render();
+    persistState();
+  });
 
   $('preset-s').addEventListener('click', () => {
     state.last_preset = 'series-s';

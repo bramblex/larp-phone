@@ -6,7 +6,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use larp_phone_protocol::{AppProfile, HudPriority};
+use larp_phone_protocol::{AppProfile, HudPriority, LOCALE_ZH_CN};
 use serde::Deserialize;
 
 use crate::apps::{
@@ -138,9 +138,13 @@ async fn api_apps_reorder(
     Json(req): Json<ReorderAppsReq>,
 ) -> impl IntoResponse {
     if req.order.is_empty() {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "排序列表不能为空" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "排序列表不能为空" } else { "Order list cannot be empty" }
+            })),
         );
     }
     let cfg = shared.snapshot_config();
@@ -183,9 +187,13 @@ async fn api_apps_install_lpa(
     body: Bytes,
 ) -> impl IntoResponse {
     if body.is_empty() {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "上传的 .lpa 安装包为空" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "上传的 .lpa 安装包为空" } else { "Uploaded .lpa package is empty" }
+            })),
         );
     }
     let cfg = shared.snapshot_config();
@@ -446,9 +454,13 @@ async fn api_overlay_notify(
     Json(req): Json<OverlayNotifyReq>,
 ) -> impl IntoResponse {
     if req.title.trim().is_empty() && req.body.trim().is_empty() {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "通知标题和内容不能同时为空" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "通知标题和内容不能同时为空" } else { "Notification title and body cannot both be empty" }
+            })),
         );
     }
     let priority = req
@@ -477,11 +489,15 @@ struct PickFolderReq {
     initial_dir: Option<String>,
 }
 
-async fn api_pick_folder(Json(req): Json<PickFolderReq>) -> impl IntoResponse {
+async fn api_pick_folder(
+    State(shared): State<Arc<PhoneShared>>,
+    Json(req): Json<PickFolderReq>,
+) -> impl IntoResponse {
+    let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
     let title = req
         .title
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "选择文件夹".to_string());
+        .unwrap_or_else(|| if is_zh { "选择文件夹" } else { "Select Folder" }.to_string());
     let initial = req
         .initial_dir
         .filter(|s| !s.trim().is_empty())

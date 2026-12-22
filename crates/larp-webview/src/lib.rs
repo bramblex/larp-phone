@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use larp_phone_protocol::{
     AppManifest, CtrlPipeClient, DEFAULT_CTRL_PIPE, DEFAULT_FRAME_PIPE, DEFAULT_HEIGHT,
-    DEFAULT_WIDTH, FramePipeClient, MANAGER_VIRTUAL_HOST, OS_VIRTUAL_HOST, app_virtual_host,
-    app_virtual_origin, resolve_webapp_url,
+    DEFAULT_WIDTH, FramePipeClient, LOCALE_ZH_CN, MANAGER_VIRTUAL_HOST, OS_VIRTUAL_HOST,
+    app_virtual_host, app_virtual_origin, detect_system_locale, resolve_ui_locale,
+    resolve_webapp_url,
 };
 use serde_json::{Value, json};
 use tao::dpi::{LogicalSize, PhysicalSize};
@@ -293,6 +294,11 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
     }
 
     // Build combined initialization script: boot config + window.larpPhoneApp SDK + custom styles + custom scripts
+    let initial_locale = std::env::var("LARP_PHONE_LOCALE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| resolve_ui_locale(&s))
+        .unwrap_or_else(detect_system_locale);
     let boot_origin = vhost_router
         .as_ref()
         .map(|r| r.origin())
@@ -303,6 +309,7 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
         "width": width,
         "height": height,
         "mode": mode_str,
+        "locale": initial_locale,
         "focused": false,
         "profileSet": "default",
         "profile": settings,
@@ -435,9 +442,14 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
                         .as_mut()
                         .is_some_and(|sup| sup.has_exited());
                     if crashed {
+                        let crash_msg = if initial_locale == LOCALE_ZH_CN {
+                            "本地后端已意外退出，请检查 data/backend.log"
+                        } else {
+                            "Local backend exited unexpectedly. Check data/backend.log"
+                        };
                         let toast = json!({
                             "type": "toast",
-                            "text": "本地后端已意外退出，请检查 data/backend.log",
+                            "text": crash_msg,
                             "duration_ms": 2200
                         });
                         let _ = tx_watch.send(toast.to_string());
