@@ -3,7 +3,7 @@
 Minimal reference plugin for larp-phone-hub (WebSocket v1 + LPS1 Shared Memory).
 Demonstrates:
   - Handshake (`hello` / `welcome`)
-  - Handling the 8 standardized logical keys (`up/down/left/right/confirm/back/fn1/fn2`)
+  - Handling the 10 standardized logical keys (`up/down/left/right/confirm/back/fn1/fn2/lb/rb`)
   - Voluntary exit (`{ "type": "exit" }`) on `back`
   - Pushing 512x1024 BGRA8 frames to dedicated plugin SHM (`Local\\LarpPhoneApp_demo`)
 """
@@ -97,7 +97,7 @@ async def main() -> None:
                         break
                 elif mtype == "input" and active:
                     key = msg.get("key")
-                    if key in ("left", "right", "up", "down", "confirm", "fn1", "fn2"):
+                    if key in ("left", "right", "up", "down", "confirm", "fn1", "fn2", "lb", "rb"):
                         color_idx = (color_idx + 1) % len(COLORS)
                         push_solid(color_idx)
                         await ws.send(json.dumps({"type": "toast", "text": f"Demo received key: {key}"}))

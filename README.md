@@ -1,8 +1,8 @@
 # larp-phone-hub
 
-Extensible in-game smartphone framework & video streaming hub for **GTA VI (`larp`)** — featuring a built-in background music player, exclusive gamepad/keyboard input routing, a WebSocket + Shared Memory (`LPS1`) plugin protocol, and a local browser configuration UI.
+Extensible in-game smartphone framework & video streaming hub for **GTA VI (`larp`)** — featuring a 3×4 app home grid, a built-in background music player with adaptive loudness normalization and automatic Windows audio output hot-switching, exclusive 11-key gamepad/keyboard input routing, lock-free 3-slot triple-buffered Shared Memory (`LPS1`), Windows Job Object process-tree lifecycle management, a WebSocket plugin bus, self-contained `.lpp` plugin packaging, and a local browser configuration WebUI.
 
-GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：内置支持后台播放的本地音乐 APP，独占接管手机操作按键，并通过标准化的 **WebSocket 控制面 + 独立共享内存视频流** 协议接入任意第三方插件应用。
+GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：一行 3 列原生主屏、内置后台本地音乐 APP（自适应响度均衡 + 50% 增益上限 + 自动跟随系统默认音频输出切换）、11 键独占输入门控、三槽无锁三缓冲共享内存推流（`LPS1`）、Windows Job Object 插件进程树生命周期管理、WebSocket 控制面与浏览器配置商店。
 
 ---
 
@@ -10,12 +10,14 @@ GTA6 (`larp`) 游戏内可插拔手机框架与推流中枢：内置支持后台
 
 - **Microkernel Host (`phone-hub`)**:
   - Watches in-game phone Render Target telemetry (`Local\LarpPhoneStatus` / `LPST`).
-  - Exclusively owns the game video output (`Local\LarpPhoneStreamFB` / `LPS1`) and input hijack lease (`FLAG_HIJACK_INPUT`).
-  - Runs the only built-in app (**Music**, with background playback & `.lrc` lyrics).
-  - Hosts a local **WebSocket Plugin Bus** (`ws://127.0.0.1:19880/ws`) and a **Browser Config WebUI** (`http://127.0.0.1:19880/`).
-- **Plugins (e.g. `hongguo-open-player`, `HGhub`, custom apps)**:
-  - Connect to Phone Hub over WebSocket, receive 8 standardized logical keys + lifecycle events, and emit `exit` / `audio_focus` / `toast`.
-  - Push `512×1024` BGRA8/RGBA8 frames to their own `LPS1` Shared Memory mapping (`Local\LarpPhoneApp_<id>`).
+  - Exclusively owns the game video output (`Local\LarpPhoneStreamFB` / `LPS1` lock-free 3-slot triple buffer) and input hijack lease (`FLAG_HIJACK_INPUT`).
+  - Runs the only built-in app (**Music**, with `.lrc` lyrics, two-stage gated ReplayGain loudness normalization, 50% linear gain cap + perceptual volume curve, and automatic Windows default audio output device switching).
+  - Hosts a local **WebSocket Plugin Bus** (`ws://127.0.0.1:19880/ws`) and a **Browser Config WebUI & Plugin Store** (`http://127.0.0.1:19880/`).
+  - Supervises spawned plugins and `--login` windows inside a Windows **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so zero orphan child processes remain when Phone Hub or GTA VI exits.
+- **Plugins (e.g. `hongguo`, `hghub`, `gba-emu`, `x-phone`, `tiktok-phone`, custom apps)**:
+  - Connect to Phone Hub over WebSocket, receive **10 standardized logical keys** + lifecycle + `config_update` events, and emit `exit` / `audio_focus` / `toast` / `notification`.
+  - Push `512×1024` BGRA8/RGBA8 frames to their own `LPS1` Shared Memory mapping (`Local\LarpPhoneApp_<id>`, supporting 3-slot `FLAG_TRIPLE_BUFFER`, `FLAG_SEQLOCK`, and legacy single-buffer; `phone-shm-sink.exe` publishes triple-buffered frames automatically).
+  - Keep all writable state self-contained inside `plugins/<id>/data/` (preserved atomically alongside `roms/` across `.lpp` upgrades).
 
 See detailed design specs:
 - [System Architecture](docs/architecture.md)
@@ -33,7 +35,7 @@ Included helper scripts (Python 3 stdlib only, zero external dependencies):
   ```powershell
   python .agents/skills/phone-hub-plugin-adapter/scripts/validate_lpp.py path/to/plugin.lpp
   ```
-- **Zero-GTA6 protocol & `LPS1` SHM verifier** (validates handshake, `ping`/`pong`, `config_update`, `512×1024` frame capture + optional PNG screenshot, 8-key input, `blur` idle, and `terminate`):
+- **Zero-GTA6 protocol & `LPS1` SHM verifier** (validates handshake, `ping`/`pong`, `config_update`, `512×1024` frame capture for both 3-slot triple-buffer and single-buffer + optional PNG screenshot, 10-key input, `blur` idle, and `terminate`):
   ```powershell
   python .agents/skills/phone-hub-plugin-adapter/scripts/mock_hub_verifier.py --manifest path/to/plugin.json --dump-png preview.png
   ```
@@ -42,7 +44,7 @@ Included helper scripts (Python 3 stdlib only, zero external dependencies):
 
 ## Controls (Gamepad & Keyboard 1:1 Aligned)
 
-While inside Phone Hub or any plugin app, **only** the 11 phone keys below are exclusively hijacked from the game. **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
+While inside Phone Hub or any plugin app, **only** the 11 phone keys below are exclusively hijacked from the game (pure XInput + Win32 keyboard). **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
 
 | Action | Gamepad | Keyboard | Delivered to Plugin? |
 |---|---|---|---|
@@ -78,8 +80,8 @@ cargo build --release --bins
 
 ### 3. Configure in Browser
 Open `http://127.0.0.1:19880/` in any browser to configure:
-- Music folder, playback mode (`shuffle` / `list` / `single`), volume
-- Installed plugins (ID, display name, subtitle, icon, launch command, SHM name, enabled toggle)
+- Music folder, playback mode (`shuffle` / `list` / `single`), volume (50% linear cap with adaptive loudness normalization)
+- One-click Plugin Store (`registry.json`), drag-and-drop `.lpp` install, per-plugin Profile settings, and external `--login` window
 - Live hub state, connected plugins, and quick music controls
 
 ---

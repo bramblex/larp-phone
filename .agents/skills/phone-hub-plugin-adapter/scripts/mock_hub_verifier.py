@@ -8,8 +8,8 @@ What it tests:
   2. `welcome` (active=true + merged settings_schema defaults)
   3. `ping` -> `pong` round-trip
   4. `config_update` hot-reload delivery
-  5. Live 512x1024 `LPS1` Shared Memory frame read (with seqlock check & optional PNG dump)
-  6. Forwarded 8-key `input` events (`--keys`)
+  5. Live 512x1024 `LPS1` Shared Memory frame read (supports 3-slot `FLAG_TRIPLE_BUFFER`, `FLAG_SEQLOCK`, & legacy single-buffer, with optional PNG dump)
+  6. Forwarded 10-key `input` events (`--keys`, supports `up/down/left/right/confirm/back/fn1/fn2/lb/rb`)
   7. `lifecycle: blur` idle check (`frame_seq == 0`)
   8. `lifecycle: terminate` graceful shutdown
 
@@ -38,8 +38,12 @@ from typing import Any
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LPS1_HEADER_SIZE = 64
-LPS1_HEADER_FMT = "<4sIIIIIQQI20s"
+LPS1_HEADER_FMT = "<4sIIIIIQQIIII8s"
 FLAG_FLIP_Y = 1 << 1
+FLAG_SEQLOCK = 1 << 4
+FLAG_TRIPLE_BUFFER = 1 << 5
+TRIPLE_BUFFER_SLOTS = 3
+SLOT_NONE = 0xFFFFFFFF
 
 
 # ---------------------------------------------------------------------------
@@ -187,14 +191,13 @@ class MinimalWsConn:
 # Windows LPS1 Shared Memory reader
 # ---------------------------------------------------------------------------
 def read_lps1_header(shm_name: str, width: int, height: int) -> dict[str, Any] | None:
-    total = LPS1_HEADER_SIZE + width * height * 4
     try:
-        mm = mmap.mmap(-1, total, tagname=shm_name, access=mmap.ACCESS_READ)
+        mm = mmap.mmap(-1, LPS1_HEADER_SIZE, tagname=shm_name, access=mmap.ACCESS_READ)
     except OSError:
         return None
     try:
         hdr_raw = mm[0:LPS1_HEADER_SIZE]
-        magic, ver, w, h, pix_fmt, stride, seq, hb_ms, flags, _ = struct.unpack(
+        magic, ver, w, h, pix_fmt, stride, seq, hb_ms, flags, slot_stride, latest_slot, reading_slot, _ = struct.unpack(
             LPS1_HEADER_FMT, hdr_raw
         )
         if magic != b"LPS1" or ver != 1:
@@ -207,6 +210,9 @@ def read_lps1_header(shm_name: str, width: int, height: int) -> dict[str, Any] |
             "frame_seq": seq,
             "heartbeat_ms": hb_ms,
             "flags": flags,
+            "slot_stride": slot_stride,
+            "latest_slot": latest_slot,
+            "reading_slot": reading_slot,
         }
     finally:
         mm.close()
@@ -215,65 +221,107 @@ def read_lps1_header(shm_name: str, width: int, height: int) -> dict[str, Any] |
 def read_lps1_frame_rgb(
     shm_name: str, width: int, height: int
 ) -> tuple[dict[str, Any], bytes] | None:
-    total = LPS1_HEADER_SIZE + width * height * 4
-    try:
-        mm = mmap.mmap(-1, total, tagname=shm_name, access=mmap.ACCESS_READ)
-    except OSError:
+    hdr = read_lps1_header(shm_name, width, height)
+    if hdr is None or hdr["frame_seq"] == 0:
         return None
-    try:
-        hdr_raw = mm[0:LPS1_HEADER_SIZE]
-        magic, ver, w, h, pix_fmt, stride, seq, hb_ms, flags, _ = struct.unpack(
-            LPS1_HEADER_FMT, hdr_raw
-        )
-        if magic != b"LPS1" or ver != 1 or seq == 0:
-            return None
-        if w != width or h != height or pix_fmt not in (0, 1):
-            return None
-        row_bytes = width * 4
-        if stride == 0:
-            stride = row_bytes
-        if LPS1_HEADER_SIZE + stride * height > total:
-            return None
-        pixels = mm[LPS1_HEADER_SIZE : LPS1_HEADER_SIZE + stride * height]
-        seq_after = struct.unpack("<Q", mm[24:32])[0]
-        if seq_after != seq:
-            return None  # Writer updated mid-read; caller will retry
+    w = hdr["width"]
+    h = hdr["height"]
+    pix_fmt = hdr["pixel_format"]
+    stride = hdr["stride"] or (width * 4)
+    flags = hdr["flags"]
+    if w != width or h != height or pix_fmt not in (0, 1):
+        return None
 
-        flip_y = (flags & FLAG_FLIP_Y) != 0
-        rgb = bytearray(width * height * 3)
-        dst_i = 0
-        for y in range(height):
-            src_y = (height - 1 - y) if flip_y else y
-            base = src_y * stride
-            if pix_fmt == 1:  # BGRA8
-                for x in range(width):
-                    p = base + x * 4
-                    rgb[dst_i] = pixels[p + 2]
-                    rgb[dst_i + 1] = pixels[p + 1]
-                    rgb[dst_i + 2] = pixels[p]
-                    dst_i += 3
-            else:  # RGBA8
-                for x in range(width):
-                    p = base + x * 4
-                    rgb[dst_i] = pixels[p]
-                    rgb[dst_i + 1] = pixels[p + 1]
-                    rgb[dst_i + 2] = pixels[p + 2]
-                    dst_i += 3
+    frame_bytes = stride * height
+    is_triple = (flags & FLAG_TRIPLE_BUFFER) != 0
+    is_seqlock = (flags & FLAG_SEQLOCK) != 0
 
-        return (
-            {
-                "width": w,
-                "height": h,
-                "pixel_format": pix_fmt,
-                "stride": stride,
-                "frame_seq": seq,
-                "heartbeat_ms": hb_ms,
-                "flags": flags,
-            },
-            bytes(rgb),
-        )
-    finally:
-        mm.close()
+    if is_triple:
+        slot_stride = hdr["slot_stride"]
+        if slot_stride < frame_bytes:
+            return None
+        total = LPS1_HEADER_SIZE + slot_stride * TRIPLE_BUFFER_SLOTS
+        try:
+            mm = mmap.mmap(-1, total, tagname=shm_name, access=mmap.ACCESS_WRITE)
+            can_pin = True
+        except OSError:
+            try:
+                mm = mmap.mmap(-1, total, tagname=shm_name, access=mmap.ACCESS_READ)
+                can_pin = False
+            except OSError:
+                return None
+        try:
+            seq = struct.unpack("<Q", mm[24:32])[0]
+            if seq == 0:
+                return None
+            slot = struct.unpack("<I", mm[48:52])[0]
+            if slot >= TRIPLE_BUFFER_SLOTS:
+                return None
+            if can_pin:
+                mm[52:56] = struct.pack("<I", slot)
+                slot_confirm = struct.unpack("<I", mm[48:52])[0]
+                if slot_confirm != slot and slot_confirm < TRIPLE_BUFFER_SLOTS:
+                    slot = slot_confirm
+                    mm[52:56] = struct.pack("<I", slot)
+            slot_off = LPS1_HEADER_SIZE + slot * slot_stride
+            pixels = mm[slot_off : slot_off + frame_bytes]
+            hb_ms = struct.unpack("<Q", mm[32:40])[0]
+            if can_pin:
+                mm[52:56] = struct.pack("<I", SLOT_NONE)
+        finally:
+            mm.close()
+    else:
+        total = LPS1_HEADER_SIZE + frame_bytes
+        try:
+            mm = mmap.mmap(-1, total, tagname=shm_name, access=mmap.ACCESS_READ)
+        except OSError:
+            return None
+        try:
+            seq = struct.unpack("<Q", mm[24:32])[0]
+            if seq == 0 or (is_seqlock and (seq & 1) == 1):
+                return None
+            pixels = mm[LPS1_HEADER_SIZE : LPS1_HEADER_SIZE + frame_bytes]
+            seq_after = struct.unpack("<Q", mm[24:32])[0]
+            if seq_after != seq:
+                return None  # Writer updated mid-read; caller will retry
+            hb_ms = struct.unpack("<Q", mm[32:40])[0]
+        finally:
+            mm.close()
+
+    flip_y = (flags & FLAG_FLIP_Y) != 0
+    rgb = bytearray(width * height * 3)
+    dst_i = 0
+    for y in range(height):
+        src_y = (height - 1 - y) if flip_y else y
+        base = src_y * stride
+        if pix_fmt == 1:  # BGRA8
+            for x in range(width):
+                p = base + x * 4
+                rgb[dst_i] = pixels[p + 2]
+                rgb[dst_i + 1] = pixels[p + 1]
+                rgb[dst_i + 2] = pixels[p]
+                dst_i += 3
+        else:  # RGBA8
+            for x in range(width):
+                p = base + x * 4
+                rgb[dst_i] = pixels[p]
+                rgb[dst_i + 1] = pixels[p + 1]
+                rgb[dst_i + 2] = pixels[p + 2]
+                dst_i += 3
+
+    return (
+        {
+            "width": w,
+            "height": h,
+            "pixel_format": pix_fmt,
+            "stride": stride,
+            "frame_seq": seq,
+            "heartbeat_ms": hb_ms,
+            "flags": flags,
+            "triple_buffer": is_triple,
+        },
+        bytes(rgb),
+    )
 
 
 def default_settings_from_manifest(mf: dict[str, Any]) -> dict[str, Any]:
@@ -356,9 +404,12 @@ def main() -> int:
             cwd_path = (mf_path.parent / raw_cwd).resolve() if not Path(raw_cwd).is_absolute() else Path(raw_cwd)
 
             tmp_dir = tempfile.TemporaryDirectory(prefix="phone_hub_verify_")
-            prof_path = Path(tmp_dir.name) / "default" / f"{expected_app_id}.json"
+            prof_path = Path(tmp_dir.name) / "profiles" / "default" / f"{expected_app_id}.json"
             prof_path.parent.mkdir(parents=True, exist_ok=True)
             prof_path.write_text(json.dumps({"enabled": True, "settings": {}}, indent=2), encoding="utf-8")
+            data_dir = Path(tmp_dir.name) / "data"
+            webview_dir = data_dir / "webview2"
+            data_dir.mkdir(parents=True, exist_ok=True)
 
             env = os.environ.copy()
             env["LARP_PHONE_HUB_WS"] = ws_url
@@ -366,6 +417,9 @@ def main() -> int:
             env["LARP_PHONE_APP_SHM"] = expected_shm
             env["LARP_PHONE_WIDTH"] = str(width)
             env["LARP_PHONE_HEIGHT"] = str(height)
+            env["LARP_PHONE_PLUGIN_DIR"] = str(mf_path.parent)
+            env["LARP_PHONE_DATA_DIR"] = str(data_dir)
+            env["WEBVIEW2_USER_DATA_FOLDER"] = str(webview_dir)
             env["LARP_PHONE_PROFILE_PATH"] = str(prof_path)
             sink_cand = find_shm_sink_candidate(mf_path)
             if sink_cand:
@@ -468,7 +522,8 @@ def main() -> int:
             hdr, rgb = frame_res
             non_zero = any(b != 0 for b in rgb[::97])
             fmt_label = "BGRA8" if hdr["pixel_format"] == 1 else "RGBA8"
-            detail = f"seq={hdr['frame_seq']}, fmt={fmt_label}, non_black={non_zero}"
+            mode_label = "triple-buffer" if hdr.get("triple_buffer") else "single-buffer"
+            detail = f"seq={hdr['frame_seq']}, fmt={fmt_label}, mode={mode_label}, non_black={non_zero}"
             record("lps1_frame", True, detail)
             if not non_zero:
                 print("[WARN] Captured frame appears solid black; verify capture/rendering.")

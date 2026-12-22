@@ -255,6 +255,8 @@ def validate_lpp_zip(path: Path, rep: Report, allow_no_license: bool) -> None:
             if ".." in parts:
                 rep.error(f"Dangerous Zip-Slip path: {raw_name}")
                 continue
+            if len(parts) >= 2 and parts[0].lower() == "data":
+                rep.warn(f"Runtime plugin data/ entry bundled in .lpp: {raw_name}")
             for p in parts:
                 if p.lower() in SUSPICIOUS_BUNDLE_PARTS:
                     rep.warn(f"Suspicious user-data/secret entry bundled in .lpp: {raw_name}")

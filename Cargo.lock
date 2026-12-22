@@ -1029,6 +1029,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "symphonia",
  "tokio",
  "tracing",
  "tracing-subscriber",
