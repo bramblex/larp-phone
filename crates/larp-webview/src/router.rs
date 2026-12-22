@@ -49,6 +49,7 @@ impl VirtualHostRouter {
                 while !shutdown_bg.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
                             let cfg_conn = Arc::clone(&shared_cfg);
                             std::thread::spawn(move || {
                                 let _ = handle_connection(stream, port, &cfg_conn);
