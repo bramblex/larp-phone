@@ -18,6 +18,8 @@ pub const FLAG_KEEP_ALIVE_ALWAYS: u32 = 1 << 0;
 pub const FLAG_FLIP_Y: u32 = 1 << 1;
 pub const FLAG_HIJACK_INPUT: u32 = 1 << 2;
 pub const FLAG_HUB_READY: u32 = 1 << 3;
+/// Writer uses odd `frame_seq` while copying pixels and even `frame_seq` (>= 2) when stable.
+pub const FLAG_SEQLOCK: u32 = 1 << 4;
 
 pub const DEFAULT_STREAM_SHM: &str = r"Local\LarpPhoneStreamFB";
 pub const DEFAULT_STATUS_SHM: &str = r"Local\LarpPhoneStatus";

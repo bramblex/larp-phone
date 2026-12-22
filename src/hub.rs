@@ -22,7 +22,7 @@ use crate::protocol::{
 use crate::render::{HOME_GRID_COLS, HomeAppTile, OverlayHints, PhoneRenderer, parse_hex_color};
 use crate::shm::{PluginShmReader, ShmWriter, StatusReader};
 
-const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(350);
+const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 const EXIT_GRACE_DURATION: Duration = Duration::from_millis(220);
 const WORKSPACE_SCAN_INTERVAL: Duration = Duration::from_millis(1500);
 const SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_millis(800);
@@ -257,6 +257,7 @@ pub struct HubStatusSnapshot {
 pub enum HubCommand {
     PluginConnected {
         app_id: String,
+        conn_id: u64,
         name: Option<String>,
         subtitle: Option<String>,
         accent: Option<String>,
@@ -270,6 +271,7 @@ pub enum HubCommand {
     },
     PluginDisconnected {
         app_id: String,
+        conn_id: u64,
     },
     UpdateConfig(HubConfig),
     UpdatePluginProfile {
@@ -287,6 +289,7 @@ pub enum HubCommand {
 }
 
 struct LivePlugin {
+    conn_id: u64,
     tx: UnboundedSender<HubToPluginMessage>,
     meta: EphemeralPluginMeta,
 }
@@ -539,6 +542,7 @@ pub fn run_hub_loop(
                 }
                 HubCommand::PluginConnected {
                     app_id,
+                    conn_id,
                     name,
                     subtitle,
                     accent,
@@ -549,6 +553,7 @@ pub fn run_hub_loop(
                     plugins.insert(
                         app_id.clone(),
                         LivePlugin {
+                            conn_id,
                             tx: tx.clone(),
                             meta: EphemeralPluginMeta {
                                 display_name: name,
@@ -665,7 +670,11 @@ pub fn run_hub_loop(
                     }
                     PluginToHubMessage::Hello { .. } | PluginToHubMessage::Pong { .. } => {}
                 },
-                HubCommand::PluginDisconnected { app_id } => {
+                HubCommand::PluginDisconnected { app_id, conn_id } => {
+                    if plugins.get(&app_id).is_some_and(|p| p.conn_id != conn_id) {
+                        tracing::debug!("ignoring stale disconnect for {} (conn_id={})", app_id, conn_id);
+                        continue;
+                    }
                     plugins.remove(&app_id);
                     last_pushed_settings.remove(&app_id);
                     shared.music.release_audio_focus(&app_id);
