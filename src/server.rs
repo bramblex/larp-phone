@@ -215,10 +215,16 @@ async fn api_apps_install_lpa(
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": err })),
         ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": format!("安装任务异常: {err}") })),
-        ),
+        Err(err) => {
+            let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": if is_zh { format!("安装任务异常: {err}") } else { format!("Install task failed: {err}") }
+                })),
+            )
+        }
     }
 }
 
@@ -258,10 +264,16 @@ async fn api_apps_install_url(
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": err })),
         ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": format!("安装任务异常: {err}") })),
-        ),
+        Err(err) => {
+            let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": if is_zh { format!("安装任务异常: {err}") } else { format!("Install task failed: {err}") }
+                })),
+            )
+        }
     }
 }
 
@@ -290,9 +302,13 @@ async fn api_app_save_profile(
 ) -> impl IntoResponse {
     let clean_id = id.trim().to_string();
     if clean_id.is_empty() || clean_id == "music" {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "非法应用 ID" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "非法应用 ID" } else { "Invalid app ID" }
+            })),
         );
     }
     let _ = shared.cmd_tx.send(PhoneCommand::UpdateAppProfile {
@@ -308,15 +324,23 @@ async fn api_app_open_login(
 ) -> impl IntoResponse {
     let resolved = shared.snapshot_resolved_apps();
     let Some(app) = resolved.iter().find(|a| a.id == id) else {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "未找到该应用" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "未找到该应用" } else { "App not found" }
+            })),
         );
     };
     if app.launch_login_args.is_empty() {
+        let is_zh = shared.effective_locale() == LOCALE_ZH_CN;
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "该应用未声明登录/设置窗口入口" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": if is_zh { "该应用未声明登录/设置窗口入口" } else { "App does not declare a login/settings window" }
+            })),
         );
     }
     let _ = shared.cmd_tx.send(PhoneCommand::WebOpenLogin(id));

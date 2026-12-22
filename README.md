@@ -1,100 +1,108 @@
 # LarpPhone (`larp-phone`)
 
-WebView2-unified in-game smartphone OS, WebApp/Native runtime host, and **LarpPhoneApp** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
-
-GTA6 (`larp`) 游戏内 GTA VI Leonida 风格统一 WebView2 手机系统、原生无黑框启动器（`Launcher.exe`）与 **LarpPhoneApp** 运行宿主（单文件 `larp-phone.exe`）：内置 WebView2 3×4 多页桌面、双 Tab 音乐播放器（支持 `.lrc` 与音频内嵌歌词、自适应响度均衡、50% 增益上限与系统默认音频输出热切换）、内置 3 Tab 系统设置、中英双语 i18n（自动实时同步 `larp` F10 游戏语言并向第三方 App 透传 `i18n_v1` 语言参数）、游戏内原生单行长胶囊 Overlay（歌词 + App 通知，支持 6 锚点 + 像素偏移 + 缩放实时调节）、Web 优先应用运行时（静态 H5 / 远程 URL / 托管本地后端 / 混合模式 + 固定安全域名 `http://<app_id>.larpphone.local/`）、独立桌面管理窗口（不调用外部 Chrome/Edge）、三槽无锁三缓冲共享内存推流（`LPS1`）、双 Named Pipe 零 WebSocket 通信、手柄与键鼠双端自适应路由（`input_mode_v1`）及 Windows Job Object 进程树管理。
+[English](#english) · [简体中文](#简体中文)
 
 ---
 
-## Binaries & Unified WebView2 Architecture
+## English
 
-This workspace builds two lightweight native Windows executables (`cargo build --release --workspace`):
+WebView2-unified in-game smartphone OS, native zero-console GUI Launcher (`Launcher.exe`), and **LarpPhoneApp** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
+
+- **Unified Leonida / GTA VI UI**: `Launcher.exe`, Phone OS (3×4 multi-page desktop, 2-Tab Music player with `.lrc`/embedded lyrics & loudness normalization, 3-Tab Settings), built-in Desktop Manager (`http://manager.larpphone.local/`), and native single-line in-game HUD Overlay (lyrics + App notifications, 6 anchors + pixel offset + scale).
+- **Bilingual i18n (`zh-CN` / `en-US`)**: Automatically syncs live with `larp`'s F10 display language via `LPST (+48..64)` (falling back offline to `settings.ini` and Windows UI language), with manual override in Launcher, Manager, and Phone Settings. Passes `locale` to third-party apps via `i18n_v1` (`Welcome.locale`, `type: "locale"`, `window.larpPhoneApp.locale` / `onLocale`, `LARP_PHONE_LOCALE`).
+- **Web-First `.lpa` Runtime & Dual Named Pipes**: Permanent VirtualHost Secure Context (`http://<app_id>.larpphone.local/`), nested Windows Job Object supervision for optional managed backends, lock-free 3-slot triple-buffer `LPS1` SHM, and Dual Named Pipes (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket).
+
+### Binaries & Subcommands
 
 | Binary / Invocation | Role |
 |---|---|
-| `Launcher.exe` | **Native WebView2 GUI Launcher (Zero Console Window)**: GTA VI Leonida dark-neon launcher with game directory picker (`game_scarlett_master.exe`), Xbox Series S / X presets, Skip Intro & Auto LarpPhone toggles, 3-second auto-launch countdown (click anywhere to cancel), one-click Desktop shortcut creation, LarpPhone Manager shortcut, and bilingual `zh-CN` / `en-US` UI synced with `larp` / `larp-phone.json`. |
-| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders GTA VI Leonida OS Home (3×4 multi-page + edge flip + `LB`/`RB` paging) / 2-Tab Music / 3-Tab Settings / Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer) & `Local\LarpPhoneHud` (`LPHD` native game overlay capsule for lyrics & App notifications), watches `Local\LarpPhoneStatus` (`LPST`, including wheel, input device family, and live `larp` F10 display language), handles Gamepad + PC KBM/Mouse input routing, and serves **Dual Named Pipes** (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket / dynamic `127.0.0.1:0` UI HTTP). |
-| `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: opens a dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install & desktop reordering, custom `apps_dir` / music folder picker, Overlay tuning, Profile settings, bilingual UI (`zh-CN` / `en-US`), and App login windows — works both attached to a running OS host and standalone offline, **never launches external Chrome/Edge**. |
-| `larp-phone.exe webapp-host ...` | **Hidden WebApp Host** (spawned per running WebApp): hosts the app's VirtualHost (`http://<app_id>.larpphone.local/`), supervises optional managed local backend (`python`/`node`/`.exe`), injects frozen `window.larpPhoneApp` JS SDK (`inputMode`, `locale`, `keyHints`, `onInputMode`, `onLocale`) bridged over `\\.\pipe\LarpPhoneCtrl`, and streams `512×1024` BGRA8 frames over `\\.\pipe\LarpPhoneFrame`. |
-| `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI App Manager**: install `.lpa` packages (local file or HTTPS URL), list installed apps, remove apps, or inspect/edit Profiles. |
+| `Launcher.exe` | **Zero-Console WebView2 GUI Launcher**: game directory picker (`game_scarlett_master.exe`), Xbox Series S / X presets, Skip Intro & Auto LarpPhone toggles, 3-second click-to-cancel auto-launch countdown, one-click Desktop shortcut creation, LarpPhone Manager button, and bilingual `zh-CN` / `en-US` UI. |
+| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders OS Home / Music / Settings / Toast UI via hidden WebView2 (`http://os.larpphone.local/os`), owns `LPS1` & `LPHD` SHM, observes `LPST` telemetry (wheel, input mode, live `larp` language), routes Gamepad + PC KBM/Mouse inputs, and serves Dual Named Pipes. |
+| `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install & reordering, custom `apps_dir` / music folder picker, Overlay tuning, Profiles, and App login windows. |
+| `larp-phone.exe webapp-host ...` | **Hidden WebApp Host**: hosts `http://<app_id>.larpphone.local/`, supervises optional managed local backend, injects frozen `window.larpPhoneApp` JS SDK (`inputMode`, `locale`, `keyHints`, `onInputMode`, `onLocale`), and streams `512×1024` BGRA8 frames over `LarpPhoneFrame`. |
+| `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI App Manager**: install `.lpa` packages (local file or HTTPS URL), list, remove, or inspect/edit Profiles. |
 
----
+### LarpPhoneApp (`.lpa`) Runtime Modes (`runtime` defaults to `"webapp"`)
+1. **WebApp (`"runtime": "webapp"`, default)**:
+   - **Mode 1 (Remote URL)**: remote web apps with optional scripts/styles & `login_url` (zero `.exe`).
+   - **Mode 2 (Static H5)**: `static_dir` served at `http://<app_id>.larpphone.local/`.
+   - **Mode 3 (Managed Local Backend)**: `backend` (`python`/`node`/`.exe`, `port: 0` ephemeral allocation) reverse-proxied under `http://<app_id>.larpphone.local/` (HTTP/Range/SSE/WebSocket).
+   - **Mode 4 (Hybrid)**: `static_dir` + `backend` + `api_prefix`.
+2. **Native (`"runtime": "native"`)**: opt-in direct Named Pipe mode for emulators or native engines (e.g. `gba-emu`).
 
-## LarpPhoneApp (`.lpa`) — Web-First Runtime Model
-
-In `app.json`, `runtime` defaults to `"webapp"`:
-
-1. **WebApp (`"runtime": "webapp"`, default)** — Zero SHM / zero WebSocket code required:
-   - **Mode 1 (Remote URL)**: e.g. X, TikTok, Bilibili Live (`url` + optional `inject_js` + `login_url`, zero `.exe` inside `.lpa`).
-   - **Mode 2 (Static H5)**: `static_dir: "web"` served at permanent Secure Context origin `http://<app_id>.larpphone.local/`.
-   - **Mode 3 (Managed Local Backend)**: `backend: { command, args, port: 0, health_path }` — host allocates port (or honors fixed port + fallback), supervises backend inside a nested Windows Job Object, and reverse-proxies HTTP/Range/SSE/WebSocket under `http://<app_id>.larpphone.local/` so `localStorage`/`IndexedDB`/cookies never break when ports change.
-   - **Mode 4 (Hybrid)**: `static_dir` + `backend` + `api_prefix` (e.g. `["/api/", "/ws/"]`).
-2. **Native (`"runtime": "native"`)** — Opt-in direct-SHM mode for game emulators or existing native pipelines (e.g. GBA emulator, Electron apps).
-
-See the full architecture & protocol specification:
+Docs & Examples:
 - [LarpPhone & LarpPhoneApp Architecture Specification](docs/larp-phone-app-architecture.md)
 - [Overlay Capsule, App Notification Protocol & 3-Tab Settings Design](docs/overlay-and-notification-design.md)
-- Reference WebApp examples:
-  - [`examples/static-notes`](examples/static-notes/) — Mode 2 Static H5 WebApp
-  - [`examples/python-backend-demo`](examples/python-backend-demo/) — Mode 3 Managed Python Backend WebApp (`port: 0` + VirtualHost)
+- AI Adapter Skill: [`.agents/skills/larp-phone-app-adapter/SKILL.md`](.agents/skills/larp-phone-app-adapter/SKILL.md) (with `validate_lpa.py` and `mock_phone_verifier.py`)
+- Examples: [`examples/static-notes`](examples/static-notes/) · [`examples/python-backend-demo`](examples/python-backend-demo/)
 
----
+### Controls (Gamepad & Native PC KBM/Mouse Aligned)
 
-## AI Skill: Build & Adapt LarpPhoneApps (`.lpa`)
-
-This repository ships a reusable agent skill at [`.agents/skills/larp-phone-app-adapter/SKILL.md`](.agents/skills/larp-phone-app-adapter/SKILL.md) for AI coding agents and contributors to build new WebApps or adapt existing projects into compliant `.lpa` packages.
-
-Included stdlib-only Python 3 verification scripts:
-```powershell
-# Static validator for app.json / app directory / .lpa archive
-python .agents/skills/larp-phone-app-adapter/scripts/validate_lpa.py path/to/app.lpa
-
-# Live zero-GTA6 E2E verifier (Dual Named Pipes: Ctrl NDJSON + LPH1/LPF1 + PNG dump)
-python .agents/skills/larp-phone-app-adapter/scripts/mock_phone_verifier.py `
-  --manifest path/to/app.json `
-  --phone-exe .\target\release\larp-phone.exe `
-  --dump-png preview.png
-```
-
----
-
-## Controls (Gamepad & Native PC KBM/Mouse Aligned)
-
-While LarpPhone is active, **only** the phone navigation bindings below are hijacked from GTA VI. Triggers (`LT`/`RT`), analog sticks, `WASD`, `Space`, `Shift`, and raw mouse camera look always remain free for GTA VI. `B` / `Backspace` / `RMB` is **never** hijacked so apps have clean, instant Back/Cancel behavior.
-
-LarpPhone automatically detects the active input device (`input_mode_v1`) and display language (`i18n_v1`) and broadcasts live updates (`welcome` / `input_mode` / `locale`) to connected apps.
+While LarpPhone is active, **only** the phone bindings below are hijacked from GTA VI. Triggers (`LT`/`RT`), analog sticks, `WASD`, `Space`, `Shift`, and mouse camera look always stay free for GTA VI. `B` / `Backspace` / `RMB` is **never** hijacked. Active device (`input_mode_v1`) and locale (`i18n_v1`) are broadcast live to connected apps.
 
 | Action | Gamepad | PC Keyboard & Mouse | Delivered to App? |
 |---|---|---|---|
-| Toggle LarpPhone On / Off (remembered across phone re-opens) | Short press `R3` | Short press `C` / `MMB` (Middle Click) | No (OS toggle, 0-frame leak) |
-| **Force-exit any App back to LarpPhone Home** | **Hold `R3` (≥ 550 ms)** | **Hold `C` / `MMB` (≥ 550 ms)** | No (OS Home key) |
-| Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` + Mouse Wheel (`up`/`down`) | Yes (`up` / `down` / `left` / `right`) |
-| Confirm / Play / Pause | `A` | `Enter` / `LMB` (Left Click) | Yes (`confirm`) |
-| Back / Cancel | `B` (instant) | `Backspace` / `RMB` (Right Click) | Yes (`back`, never hijacked) |
+| Toggle LarpPhone On / Off (remembered on re-open) | Short press `R3` | Short press `C` / `MMB` | No (OS toggle, 0-frame leak) |
+| **Force-exit any App to LarpPhone Home** | **Hold `R3` (≥ 550 ms)** | **Hold `C` / `MMB` (≥ 550 ms)** | No (OS Home key) |
+| Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` + Mouse Wheel (`up`/`down`) | Yes (`up`/`down`/`left`/`right`) |
+| Confirm / Play / Pause | `A` | `Enter` / `LMB` | Yes (`confirm`) |
+| Back / Cancel | `B` (instant) | `Backspace` / `RMB` | Yes (`back`, never hijacked) |
 | Function 1 / Function 2 | `X` / `Y` | `R` / `F` | Yes (`fn1` / `fn2`) |
-| Left / Right Shoulder (e.g. Tabs / GBA L & R) | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | Yes (`lb` / `rb`) |
+| Left / Right Shoulder (Tabs / GBA L & R) | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | Yes (`lb` / `rb`) |
+
+### Quick Start
+- **Portable Bundle (Recommended)**: Download `larp-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/larp-phone/releases), extract anywhere, and double-click **`Launcher.exe`**. Browse & install `.lpa` apps from [bramblex/larp-phone-apps](https://github.com/bramblex/larp-phone-apps/releases) inside the Manager window.
+- **Build from Source** (patch-based, no `larp` fork required):
+  ```powershell
+  .\larp-patch\apply-and-build.ps1 -Test
+  cargo test --workspace
+  cargo build --release --workspace
+  .\target\release\Launcher.exe
+  ```
 
 ---
 
-## Quick Start
+## 简体中文
 
-### Option A: Download Portable Bundle (Recommended)
-Download `larp-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/larp-phone/releases) — extract anywhere and double-click **`Launcher.exe`** (includes patched `larp.exe`, single-binary `larp-phone.exe`, `Launcher.exe`, and upstream `larp` runtime DLLs).
-Browse & install `.lpa` apps from [bramblex/larp-phone-apps](https://github.com/bramblex/larp-phone-apps/releases) inside the built-in LarpPhone Manager window.
+面向 **GTA VI (`larp`)** 的统一 WebView2 游戏内手机系统、零黑框原生启动器（`Launcher.exe`）与 **LarpPhoneApp**（`.lpa`）应用生态。
 
-### Option B: Build from Source (Patch-based, no `larp` fork required)
-```powershell
-# 1. Fetch upstream larp (pinned in larp-patch/upstream.json), apply hooks.patch & build larp.exe
-.\larp-patch\apply-and-build.ps1 -Test
+- **三端统一 Leonida / GTA VI 视觉**：`Launcher.exe`、手机 OS（3×4 多页桌面、内置双 Tab 音乐与 `.lrc`/音频内嵌歌词及自适应响度均衡、3 Tab 系统设置）、独立桌面管理窗（`http://manager.larpphone.local/`）与 `larp` 原生单行胶囊 Overlay（歌词 + App 通知，6 锚点 + 像素偏移 + 缩放）。
+- **中英双语 i18n（`zh-CN` / `en-US`）**：默认 `auto` 通过 `LPST (+48..64)` 实时同步 `larp` 游戏内 F10 菜单语言（离线自动回退 `settings.ini` 与 Windows 系统语言），亦可在启动器、管理窗与手机设置中手动切换；通过 `i18n_v1`（`Welcome.locale`、`type: "locale"`、`window.larpPhoneApp.locale` / `onLocale`、`LARP_PHONE_LOCALE`）向第三方 App 透传语言参数。
+- **Web 优先 `.lpa` 运行时与双命名管道**：固定安全域名 `http://<app_id>.larpphone.local/`、嵌套 Windows Job Object 托管本地后端、三槽无锁三缓冲 `LPS1` 共享内存与双 Named Pipe（`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`，零 WebSocket）。
 
-# 2. Test & build larp-phone.exe + Launcher.exe
-cargo test --workspace
-cargo build --release --workspace
+### 程序与子命令
 
-# 3. Launch GUI Launcher or built-in Desktop Manager (WebView2, http://manager.larpphone.local/)
-.\target\release\Launcher.exe
-.\target\release\larp-phone.exe manager --config ..\..\runtime\Larp-Phone\larp-phone.json
-```
+| 程序 / 调用方式 | 作用 |
+|---|---|
+| `Launcher.exe` | **原生 WebView2 零黑框启动器**：选择游戏目录（`game_scarlett_master.exe`）、Xbox Series S / X 预设、跳过开场与自动启动 LarpPhone 开关、3 秒倒计时自动启动（点击任意位置取消）、一键创建桌面图标、打开管理窗及中英双语切换。 |
+| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **手机 OS 宿主**：通过隐藏系统 WebView2 渲染桌面/音乐/设置/Toast，管理 `LPS1`/`LPHD` 共享内存，监听 `LPST`（滚轮、输入设备与游戏语言），负责手柄与 PC 键鼠路由及双 Named Pipe 服务。 |
+| `larp-phone.exe manager [--config <path>]` | **内置桌面管理窗**：原生 WebView2 窗口（不拉起外部 Chrome/Edge），支持商店一键安装、拖拽排序、自定义应用安装位置（`apps_dir`）与音乐目录、Overlay 实时调节与 App 独立登录窗。 |
+| `larp-phone.exe webapp-host ...` | **隔离 WebApp 宿主**：托管 `http://<app_id>.larpphone.local/` 与可选本地后端，自动注入冻结的 `window.larpPhoneApp` SDK 并通过 `LarpPhoneFrame` 推流。 |
+| `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI 工具**：命令行安装、列出、卸载 `.lpa` 或读写 Profile。 |
+
+### 手柄与 PC 键鼠操作对齐
+
+开启 LarpPhone 后仅接管下表按键，`LT`/`RT`、摇杆、`WASD`、`Space`、`Shift` 与鼠标视角始终留给 GTA VI；**绝不劫持 `B` / `Backspace` / 右键**，所有 App 统一长按 `R3` / `C` / 鼠标中键 ≥ 550 ms 强退回手机桌面；主机通过 `input_mode_v1` 与 `i18n_v1` 实时推送输入设备与语言变化。
+
+| 操作 | 手柄 | PC 键鼠 | 是否透传给 App |
+|---|---|---|---|
+| 切换进入 / 退出 LarpPhone（自动记忆状态） | 短按 `R3` | 短按 `C` / 鼠标中键 (`MMB`) | 否（系统开关，0 帧泄漏） |
+| **强制退出任意 App 返回手机桌面** | **长按 `R3`（≥ 550 ms）** | **长按 `C` / 鼠标中键（≥ 550 ms）** | 否（系统 Home 键） |
+| 上下左右导航 | 十字键 `D-Pad` | 方向键 `↑↓←→` + 鼠标滚轮（上下） | 是（`up`/`down`/`left`/`right`） |
+| 确认 / 播放 / 暂停 | `A` | `Enter` / 鼠标左键 (`LMB`) | 是（`confirm`） |
+| 返回 / 取消 | `B`（即时触发） | `Backspace` / 鼠标右键 (`RMB`) | 是（`back`，永不劫持） |
+| 功能键 1 / 功能键 2 | `X` / `Y` | `R` / `F` | 是（`fn1` / `fn2`） |
+| 左 / 右肩键（切页 / GBA L & R） | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | 是（`lb` / `rb`） |
+
+### 快速上手
+- **绿色整合包（推荐）**：从 [Releases](https://github.com/bramblex/larp-phone/releases) 下载 `larp-phone-bundle-*.zip`，解压后直接双击根目录 **`Launcher.exe`**；在管理窗口中即可从 [bramblex/larp-phone-apps](https://github.com/bramblex/larp-phone-apps/releases) 一键安装 `.lpa` 应用。
+- **源码编译**（基于 `larp-patch/`，无需维护私有 `larp` fork）：
+  ```powershell
+  .\larp-patch\apply-and-build.ps1 -Test
+  cargo test --workspace
+  cargo build --release --workspace
+  .\target\release\Launcher.exe
+  ```
 
 ---
 

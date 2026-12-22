@@ -352,7 +352,7 @@ let installedApps = [];
 let dragSrcId = null;
 let isDragging = false;
 let currentLocale = 'zh-CN';
-let storeLoaded = false;
+let storeEntries = null;
 
 const I18N = {
   'zh-CN': {
@@ -624,6 +624,7 @@ function applyI18n() {
   const dzTxt = document.getElementById('dropzone-text');
   if (dzTxt) dzTxt.innerHTML = d.dropzoneHtml;
   updateOverlayPreview();
+  if (storeEntries !== null) renderStoreEntries();
 }
 
 function toast(msg) {
@@ -1116,19 +1117,11 @@ function renderInstalledApps() {
   });
 }
 
-async function loadStore() {
-  const d = t();
+function renderStoreEntries() {
   const box = document.getElementById('store-list');
-  box.innerHTML = '<div class="muted">' + escapeHtml(d.storeLoading) + '</div>';
-  const data = await apiGet('/api/registry');
-  if (!data.ok) {
-    box.innerHTML = '<div class="muted">' + escapeHtml(d.storeFail) + escapeHtml(data.error || '') + '</div>';
-    return;
-  }
-  storeLoaded = true;
-  const entries = data.entries || [];
+  if (!Array.isArray(storeEntries)) return;
   box.innerHTML = '';
-  entries.forEach((e) => {
+  storeEntries.forEach((e) => {
     const card = document.createElement('div');
     card.className = 'app-card';
     const mb = e.size_bytes ? (e.size_bytes / 1048576).toFixed(2) + ' MB' : '';
@@ -1145,6 +1138,19 @@ async function loadStore() {
     };
     box.appendChild(card);
   });
+}
+
+async function loadStore() {
+  const d = t();
+  const box = document.getElementById('store-list');
+  box.innerHTML = '<div class="muted">' + escapeHtml(d.storeLoading) + '</div>';
+  const data = await apiGet('/api/registry');
+  if (!data.ok) {
+    box.innerHTML = '<div class="muted">' + escapeHtml(d.storeFail) + escapeHtml(data.error || '') + '</div>';
+    return;
+  }
+  storeEntries = data.entries || [];
+  renderStoreEntries();
 }
 
 async function installFromUrl() {

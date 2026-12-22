@@ -215,20 +215,26 @@ pub fn create_desktop_shortcut(
     work_dir: &Path,
     icon_path: &Path,
     description: &str,
+    is_zh: bool,
 ) -> Result<PathBuf, String> {
-    let lnk_path = desktop_shortcut_path().ok_or_else(|| "无法定位系统桌面目录".to_string())?;
+    let lnk_path = desktop_shortcut_path().ok_or_else(|| {
+        if is_zh { "无法定位系统桌面目录" } else { "Failed to locate Desktop folder" }.to_string()
+    })?;
     let _com = ComGuard::init_sta();
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("创建 ShellLink COM 对象失败: {e}"))?;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| {
+            if is_zh { format!("创建 ShellLink COM 对象失败: {e}") } else { format!("Failed to create ShellLink COM object: {e}") }
+        })?;
 
         let target_w = to_wide_null(target_exe.as_os_str());
-        link.SetPath(PCWSTR(target_w.as_ptr()))
-            .map_err(|e| format!("设置快捷方式目标失败: {e}"))?;
+        link.SetPath(PCWSTR(target_w.as_ptr())).map_err(|e| {
+            if is_zh { format!("设置快捷方式目标失败: {e}") } else { format!("Failed to set shortcut target: {e}") }
+        })?;
 
         let work_w = to_wide_null(work_dir.as_os_str());
-        link.SetWorkingDirectory(PCWSTR(work_w.as_ptr()))
-            .map_err(|e| format!("设置工作目录失败: {e}"))?;
+        link.SetWorkingDirectory(PCWSTR(work_w.as_ptr())).map_err(|e| {
+            if is_zh { format!("设置工作目录失败: {e}") } else { format!("Failed to set working directory: {e}") }
+        })?;
 
         let desc_h = HSTRING::from(description);
         let _ = link.SetDescription(&desc_h);
@@ -236,12 +242,13 @@ pub fn create_desktop_shortcut(
         let icon_w = to_wide_null(icon_path.as_os_str());
         let _ = link.SetIconLocation(PCWSTR(icon_w.as_ptr()), 0);
 
-        let pf: IPersistFile = link
-            .cast()
-            .map_err(|e| format!("获取 IPersistFile 失败: {e}"))?;
+        let pf: IPersistFile = link.cast().map_err(|e| {
+            if is_zh { format!("获取 IPersistFile 失败: {e}") } else { format!("Failed to query IPersistFile: {e}") }
+        })?;
         let lnk_w = to_wide_null(lnk_path.as_os_str());
-        pf.Save(PCWSTR(lnk_w.as_ptr()), true)
-            .map_err(|e| format!("写入桌面快捷方式失败: {e}"))?;
+        pf.Save(PCWSTR(lnk_w.as_ptr()), true).map_err(|e| {
+            if is_zh { format!("写入桌面快捷方式失败: {e}") } else { format!("Failed to save desktop shortcut: {e}") }
+        })?;
     }
     Ok(lnk_path)
 }

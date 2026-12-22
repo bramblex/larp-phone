@@ -170,9 +170,13 @@ fn run_manager_cli(args: &[String]) -> i32 {
     let config_path = resolve_config_path(config_arg);
     let cfg = PhoneConfig::load_or_default(&config_path);
     let webview_dir = cfg.resolve_manager_webview_dir(&config_path);
+    let init_game_locale = PhoneConfig::discover_larp_dir(&config_path)
+        .as_deref()
+        .and_then(larp_phone_protocol::detect_larp_settings_locale);
+    let manager_locale = cfg.resolve_effective_locale(&config_path, init_game_locale.as_deref());
 
     if let Some(p) = port_override.filter(|&p| p > 0) {
-        return run_manager_window(p, webview_dir);
+        return run_manager_window(p, webview_dir, manager_locale);
     }
 
     let runtime_path = cfg.resolve_runtime_info_path(&config_path);
@@ -182,10 +186,10 @@ fn run_manager_cli(args: &[String]) -> i32 {
             rt.pid,
             rt.http_port
         );
-        return run_manager_window(rt.http_port, webview_dir);
+        return run_manager_window(rt.http_port, webview_dir, manager_locale);
     }
     if cfg.server.port > 0 && probe_live_http_port(cfg.server.port) {
-        return run_manager_window(cfg.server.port, webview_dir);
+        return run_manager_window(cfg.server.port, webview_dir, manager_locale);
     }
 
     // Standalone Manager mode (game / LarpPhone OS not running): host an embedded ephemeral HTTP API on 127.0.0.1:0
@@ -317,7 +321,7 @@ fn run_manager_cli(args: &[String]) -> i32 {
         .ok();
 
     tracing::info!("LarpPhone Manager started in standalone mode (http://manager.larpphone.local/ -> 127.0.0.1:{})", port);
-    let code = run_manager_window(port, webview_dir);
+    let code = run_manager_window(port, webview_dir, manager_locale);
     let _ = cmd_tx.send(PhoneCommand::Shutdown);
     let _ = shut_tx.send(true);
     if let Some(handle) = srv_thread {
@@ -674,9 +678,14 @@ fn main() {
                 .or_else(|| (cfg.server.port > 0).then_some(cfg.server.port))
                 .unwrap_or(0);
             if existing_port > 0 {
+                let gloc = PhoneConfig::discover_larp_dir(&config_path)
+                    .as_deref()
+                    .and_then(larp_phone_protocol::detect_larp_settings_locale);
+                let mloc = cfg.resolve_effective_locale(&config_path, gloc.as_deref());
                 let code = run_manager_window(
                     existing_port,
                     cfg.resolve_manager_webview_dir(&config_path),
+                    mloc,
                 );
                 std::process::exit(code);
             }

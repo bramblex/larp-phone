@@ -237,15 +237,14 @@ impl RuntimeLayout {
         resolve_effective_locale(LOCALE_AUTO, None, Some(&self.larp_dir))
     }
 
-    /// Mirrors Launcher locale preference into `larp-phone.json` when it already exists.
+    /// Mirrors Launcher locale preference into `larp-phone.json` (creating it if needed so first-run selection persists).
     pub fn sync_locale_to_phone_config(&self, locale_pref: &str) {
         let norm = normalize_locale_pref(locale_pref);
-        let Ok(raw) = fs::read_to_string(&self.phone_config_path) else {
-            return;
-        };
-        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return;
-        };
+        self.ensure_phone_config();
+        let mut val = fs::read_to_string(&self.phone_config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
         if let Some(obj) = val.as_object_mut() {
             obj.insert("locale".to_string(), serde_json::Value::String(norm.to_string()));
             if let Ok(out) = serde_json::to_string_pretty(&val) {

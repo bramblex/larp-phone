@@ -194,6 +194,7 @@ fn main() {
                             &layout.self_dir,
                             &layout.icon_path,
                             "Grand Theft Auto VI (Larp + LarpPhone)",
+                            is_zh,
                         ) {
                             Ok(lnk) => {
                                 let _ = webview.evaluate_script(&dispatch_js(

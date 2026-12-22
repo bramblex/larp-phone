@@ -1166,7 +1166,9 @@ pub fn run_phone_loop(
                             &mut poller,
                         );
                     }
-                    if now.saturating_duration_since(last_status_reopen) >= Duration::from_secs(2) {
+                    if status_sample.is_none()
+                        && now.saturating_duration_since(last_status_reopen) >= Duration::from_secs(2)
+                    {
                         status_reader.close();
                         last_rt_seq = None;
                         last_status_reopen = now;

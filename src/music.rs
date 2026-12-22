@@ -290,7 +290,7 @@ impl MusicEngine {
             .and_then(|i| g.tracks.get(i))
             .or_else(|| g.tracks.get(g.focus_idx))
             .map(|t| (t.title.clone(), t.artist.clone()))
-            .unwrap_or_else(|| ("未选择曲目".to_string(), "本地音乐".to_string()));
+            .unwrap_or_else(|| (String::new(), String::new()));
 
         MusicSnapshot {
             folder: g.folder.clone(),
@@ -1161,13 +1161,10 @@ fn parse_track_name(file_name: &str) -> (String, String) {
         let a = base[idx + 3..].trim();
         return (
             if t.is_empty() { base.to_string() } else { t.to_string() },
-            if a.is_empty() { "本地音乐".to_string() } else { a.to_string() },
+            a.to_string(),
         );
     }
-    (
-        if base.is_empty() { "未知曲目".to_string() } else { base.to_string() },
-        "本地音乐".to_string(),
-    )
+    (base.to_string(), String::new())
 }
 
 #[derive(Default, Debug)]

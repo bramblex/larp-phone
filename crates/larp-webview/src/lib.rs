@@ -229,13 +229,23 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
         &app_dir_str,
     );
 
+    let initial_locale = std::env::var("LARP_PHONE_LOCALE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| resolve_ui_locale(&s))
+        .unwrap_or_else(detect_system_locale);
+
     // 3. Create Tao window (visible desktop window in login mode; hidden off-monitor ToolWindow in phone mode)
     let mut event_loop = EventLoopBuilder::<WebAppHostEvent>::with_user_event().build();
     let el_proxy = event_loop.create_proxy();
 
     let window = if args.login_mode {
         let title = if webapp.login_window.title.trim().is_empty() {
-            format!("{} · 登录 / 设置（完成后关闭窗口即可）", manifest.name)
+            if initial_locale == LOCALE_ZH_CN {
+                format!("{} · 登录 / 设置（完成后关闭窗口即可）", manifest.name)
+            } else {
+                format!("{} · Login / Settings (close window when done)", manifest.name)
+            }
         } else {
             webapp.login_window.title.clone()
         };
@@ -294,11 +304,6 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
     }
 
     // Build combined initialization script: boot config + window.larpPhoneApp SDK + custom styles + custom scripts
-    let initial_locale = std::env::var("LARP_PHONE_LOCALE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| resolve_ui_locale(&s))
-        .unwrap_or_else(detect_system_locale);
     let boot_origin = vhost_router
         .as_ref()
         .map(|r| r.origin())
@@ -563,7 +568,7 @@ fn send_one_shot_ctrl_toast(ctrl_pipe: &str, app_id: &str, text: &str) {
 
 /// Runs the standalone desktop LarpPhone Manager Window (`http://manager.larpphone.local/`).
 /// 100% native WebView2 window — never opens external Chrome/Edge, hides backend port via VirtualHost PAC.
-pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf) -> i32 {
+pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &str) -> i32 {
     enable_per_monitor_dpi();
     let _ = fs::create_dir_all(&webview_data_dir);
 
@@ -582,8 +587,13 @@ pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf) -> i32 {
     };
 
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let title = if locale == LOCALE_ZH_CN {
+        "LarpPhone 应用与设置中心"
+    } else {
+        "LarpPhone Manager"
+    };
     let window = WindowBuilder::new()
-        .with_title("LarpPhone 应用与设置中心")
+        .with_title(title)
         .with_inner_size(LogicalSize::new(1120.0, 780.0))
         .with_resizable(true)
         .with_decorations(true)

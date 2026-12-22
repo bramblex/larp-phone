@@ -184,7 +184,7 @@ fn handle_incoming(
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
             if let Some(prof) = val.get("settings").or_else(|| val.get("profile")) {
-                maybe_reload_url(prof, cfg, last_settings, client, proxy, false);
+                maybe_reload_url(prof, cfg, last_settings, *active_locale, client, proxy, false);
                 *last_settings = prof.clone();
                 let payload = json!({
                     "type": "profile",
@@ -206,7 +206,7 @@ fn handle_incoming(
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
             if let Some(settings) = val.get("settings") {
-                maybe_reload_url(settings, cfg, last_settings, client, proxy, true);
+                maybe_reload_url(settings, cfg, last_settings, *active_locale, client, proxy, true);
                 if let Some(next_proxy) = settings.get("proxy").and_then(|v| v.as_str()) {
                     if next_proxy.trim() != active_proxy.as_str() {
                         *active_proxy = next_proxy.trim().to_string();
@@ -300,6 +300,7 @@ fn maybe_reload_url(
     next_settings: &Value,
     cfg: &CtrlBridgeConfig,
     prev_settings: &Value,
+    active_locale: &str,
     client: &mut CtrlPipeClient,
     proxy: &EventLoopProxy<WebAppHostEvent>,
     notify_toast: bool,
@@ -326,7 +327,11 @@ fn maybe_reload_url(
     if notify_toast {
         let toast = json!({
             "type": "toast",
-            "text": "设置已更新，正在刷新页面",
+            "text": if active_locale == LOCALE_ZH_CN {
+                "设置已更新，正在刷新页面"
+            } else {
+                "Settings updated, reloading page"
+            },
             "duration_ms": 1400
         });
         let _ = client.send_line(&toast.to_string());
