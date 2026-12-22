@@ -69,7 +69,17 @@
     grid-template-columns: repeat(3, 1fr);
     grid-template-rows: repeat(4, 1fr);
     gap: 14px;
-    padding: 4px 0 12px;
+    padding: 4px 0 10px;
+  }
+  .grid-wrap.slide-next { animation: slideFromRight 0.14s ease-out; }
+  .grid-wrap.slide-prev { animation: slideFromLeft 0.14s ease-out; }
+  @keyframes slideFromRight {
+    from { opacity: 0.55; transform: translateX(26px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes slideFromLeft {
+    from { opacity: 0.55; transform: translateX(-26px); }
+    to { opacity: 1; transform: translateX(0); }
   }
   .tile {
     position: relative;
@@ -164,19 +174,36 @@
   }
   .page-dots {
     display: flex;
+    align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: 10px;
     margin-bottom: 10px;
-    min-height: 10px;
+    min-height: 22px;
+  }
+  .page-keycap {
+    font-size: 11px;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 7px;
+    background: rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(148, 163, 184, 0.34);
+    color: #cbd5e1;
+    letter-spacing: 0.4px;
+  }
+  .page-dot-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
   }
   .page-dot {
     width: 8px;
     height: 8px;
     border-radius: 999px;
-    background: rgba(148, 163, 184, 0.3);
+    background: rgba(148, 163, 184, 0.32);
+    transition: width 0.14s ease, background 0.14s ease;
   }
   .page-dot.active {
-    width: 22px;
+    width: 24px;
     background: #60a5fa;
   }
 
@@ -471,7 +498,7 @@
     </div>
     <div class="mini-state" id="d-m-state">IDLE</div>
   </div>
-  <div class="hint-bar">↑↓←→ 选择 · A 打开 · X 播停 · Y 切歌 · R3 / H 退出</div>
+  <div class="hint-bar" id="d-hint">↑↓←→ 选择 · A 打开 · X 播停 · Y 切歌 · R3 / H 退出</div>
 </div>
 
 <div id="screen-music" class="screen">
@@ -527,6 +554,7 @@
 (() => {
   const PAGE_SIZE = 12;
   const $ = (id) => document.getElementById(id);
+  let lastRenderedPage = 0;
 
   function fmtTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '--:--';
@@ -546,14 +574,23 @@
 
     const tiles = Array.isArray(st.tiles) ? st.tiles : [];
     const focus = Math.max(0, Math.min(tiles.length - 1, Number(st.focus || 0)));
-    const totalPages = Math.max(1, Math.ceil(tiles.length / PAGE_SIZE));
-    const page = Math.floor(focus / PAGE_SIZE);
-    const slice = tiles.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const pageSize = Number(st.page_size || PAGE_SIZE);
+    const totalPages = Math.max(1, Number(st.total_pages || Math.ceil(tiles.length / pageSize)));
+    const page = Number.isFinite(st.page) ? Number(st.page) : Math.floor(focus / pageSize);
+    const slice = tiles.slice(page * pageSize, (page + 1) * pageSize);
 
     const grid = $('d-grid');
+    if (page !== lastRenderedPage && totalPages > 1) {
+      const forward = (page > lastRenderedPage && !(lastRenderedPage === 0 && page === totalPages - 1))
+        || (lastRenderedPage === totalPages - 1 && page === 0);
+      grid.classList.remove('slide-next', 'slide-prev');
+      void grid.offsetWidth;
+      grid.classList.add(forward ? 'slide-next' : 'slide-prev');
+    }
+    lastRenderedPage = page;
     grid.innerHTML = '';
     slice.forEach((t, idx) => {
-      const globalIdx = page * PAGE_SIZE + idx;
+      const globalIdx = page * pageSize + idx;
       const el = document.createElement('div');
       el.className = 'tile' + (globalIdx === focus ? ' focused' : '');
       el.style.setProperty('--accent', t.accent || '#3b82f6');
@@ -603,11 +640,28 @@
     const dots = $('d-dots');
     dots.innerHTML = '';
     if (totalPages > 1) {
+      const lb = document.createElement('span');
+      lb.className = 'page-keycap';
+      lb.textContent = 'LB';
+      dots.appendChild(lb);
+
+      const grp = document.createElement('div');
+      grp.className = 'page-dot-group';
       for (let i = 0; i < totalPages; i += 1) {
         const d = document.createElement('div');
         d.className = 'page-dot' + (i === page ? ' active' : '');
-        dots.appendChild(d);
+        grp.appendChild(d);
       }
+      dots.appendChild(grp);
+
+      const rb = document.createElement('span');
+      rb.className = 'page-keycap';
+      rb.textContent = 'RB';
+      dots.appendChild(rb);
+
+      $('d-hint').textContent = '↑↓←→ 选择 · LB/RB 翻页 · A 打开 · X 播停 · Y 切歌 · R3 退出';
+    } else {
+      $('d-hint').textContent = '↑↓←→ 选择 · A 打开 · X 播停 · Y 切歌 · R3 / H 退出';
     }
 
     const m = st.music || {};

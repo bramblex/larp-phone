@@ -1,6 +1,8 @@
+pub mod ctrl_pipe;
 pub mod frame_pipe;
 pub mod shm;
 
+pub use ctrl_pipe::{CtrlPipeClient, DEFAULT_CTRL_PIPE};
 pub use frame_pipe::{
     DEFAULT_FRAME_PIPE, FramePipeClient, LPF1_FLAG_FLIP_Y, LPF1_FORMAT_BGRA8, LPF1_FORMAT_RGBA8,
     LPF1_HEADER_SIZE, LPF1_MAGIC, LPH1_HEADER_SIZE, LPH1_MAGIC, LPH1_VERSION, Lpf1FrameHeader,

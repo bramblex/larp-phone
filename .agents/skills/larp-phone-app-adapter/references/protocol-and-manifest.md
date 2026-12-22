@@ -8,7 +8,7 @@ Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bra
 
 | Variable | Example | Notes |
 |---|---|---|
-| `LARP_PHONE_WS` | `ws://127.0.0.1:19880/ws` | Control-plane WebSocket URL. Omitted in `--mode login`. |
+| `LARP_PHONE_CTRL_PIPE` | `\\.\pipe\LarpPhoneCtrl` | Control-plane duplex NDJSON Named Pipe (zero WebSocket / zero fixed TCP port). |
 | `LARP_PHONE_FRAME_PIPE` | `\\.\pipe\LarpPhoneFrame` | Single-endpoint multi-instance Named Pipe (`LPH1` + `LPF1`) for all Apps. Omitted in `--mode login`. |
 | `LARP_PHONE_APP_ID` | `my-app` | App ID from `app.json`. |
 | `LARP_PHONE_WIDTH` / `LARP_PHONE_HEIGHT` | `512` / `1024` | Target framebuffer dimensions. |
@@ -84,7 +84,7 @@ Placed at `.lpa` archive root (`apps/<id>/app.json`). **`runtime` defaults to `"
 
 ## 3. `window.larpPhoneApp` JavaScript SDK
 
-Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; outbound calls cross Rust IPC -> LarpPhone WS (100% immune to site CSP).
+Pre-injected by `larp-phone.exe webapp-host` before page and custom scripts; outbound calls cross Rust IPC -> `\\.\pipe\LarpPhoneCtrl` (100% immune to site CSP).
 
 ```ts
 window.larpPhoneApp.version        // 1
@@ -113,9 +113,11 @@ window.larpPhoneApp.media.setAutoAudioFocus(enabled: boolean);
 
 ---
 
-## 4. Unified `LPH1` / `LPF1` Named Pipe & WebSocket Protocol (For Explicit `"runtime": "native"` Apps)
+## 4. Dual Named Pipes Protocol (`LarpPhoneCtrl` NDJSON + `LarpPhoneFrame` `LPH1`/`LPF1`)
 
-All apps (WebApps via `webapp-host` and explicit Native apps) stream video through **`LARP_PHONE_FRAME_PIPE`** (default `\\.\pipe\LarpPhoneFrame`, `PIPE_ACCESS_INBOUND`, 4 MiB kernel buffer, `PIPE_UNLIMITED_INSTANCES`). Open with standard write-only file I/O (`OpenOptions::write(true)`, `fs.openSync(pipe, 'w')`, `open(pipe, 'wb', buffering=0)`), retrying transient `ERROR_PIPE_BUSY` (231) after 20–50 ms.
+All apps (WebApps via `webapp-host` and explicit Native apps) use two physically isolated single-endpoint multi-instance Windows Named Pipes:
+- **Control Plane (`LARP_PHONE_CTRL_PIPE`, default `\\.\pipe\LarpPhoneCtrl`)**: `PIPE_ACCESS_DUPLEX`, 64 KiB in/out buffers, UTF-8 **NDJSON** (1 JSON object + `\n` per message; same `hello`/`welcome`/`input`/`lifecycle`/`config_update`/`audio_focus`/`toast`/`notification`/`exit`/`ping`/`pong` schema). On Windows synchronous clients, poll inbound availability with `PeekNamedPipe` before `ReadFile` on a single worker thread so writes never block on reads.
+- **Video Plane (`LARP_PHONE_FRAME_PIPE`, default `\\.\pipe\LarpPhoneFrame`)**: `PIPE_ACCESS_INBOUND`, 4 MiB kernel buffer, `PIPE_UNLIMITED_INSTANCES`. Open with standard write-only file I/O (`OpenOptions::write(true)`, `fs.openSync(pipe, 'w')`, `open(pipe, 'wb', buffering=0)`), retrying transient `ERROR_PIPE_BUSY` (231) after 20–50 ms.
 
 ### `LPH1` Handshake (Sent Once on Connect, Little-Endian)
 | Offset | Size | Type | Description |
@@ -143,8 +145,8 @@ All apps (WebApps via `webapp-host` and explicit Native apps) stream video throu
 2. **Foreground direct write**: Only `app_id == active_app_id` writes directly into `Local\LarpPhoneStreamFB` next free slot (~0.3–0.5 ms per `512×1024` frame).
 3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, LarpPhone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
 
-### Control Plane (WebSocket `LARP_PHONE_WS`)
-- **10 logical keys** over WS `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`.
+### Control Plane (`LARP_PHONE_CTRL_PIPE`, NDJSON)
+- **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`.
 - **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
 
 ---

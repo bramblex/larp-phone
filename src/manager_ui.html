@@ -67,7 +67,29 @@
   .app-card {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    transition: border-color 0.12s, transform 0.12s, opacity 0.12s;
   }
+  .app-card.dragging { opacity: 0.45; border-style: dashed; border-color: var(--accent); }
+  .app-card.drag-over { border-color: #60a5fa; box-shadow: 0 -3px 0 0 #3b82f6; }
+  .app-list-col { display: flex; flex-direction: column; gap: 10px; }
+  .page-divider {
+    display: flex; align-items: center; gap: 10px; margin: 6px 0 2px;
+    color: #93c5fd; font-size: 12px; font-weight: 700;
+  }
+  .page-divider::before, .page-divider::after {
+    content: ""; flex: 1; height: 1px; background: rgba(96, 165, 250, 0.25);
+  }
+  .drag-handle {
+    cursor: grab; user-select: none; color: #64748b; font-size: 18px; line-height: 1;
+    padding: 4px 6px; border-radius: 6px; background: rgba(15, 23, 42, 0.55);
+  }
+  .drag-handle:hover { color: #cbd5e1; }
+  .slot-badge {
+    font-size: 11px; font-weight: 700; color: #94a3b8;
+    background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border);
+    padding: 2px 7px; border-radius: 6px;
+  }
+  button.mini { padding: 4px 8px; font-size: 12px; }
   .app-head { display: flex; align-items: center; gap: 12px; }
   .app-icon {
     width: 44px; height: 44px; border-radius: 11px; flex-shrink: 0; overflow: hidden;
@@ -164,10 +186,10 @@
 
   <div class="panel">
     <h2>
-      <span>📱 已安装 LarpPhoneApp</span>
+      <span>📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
       <button onclick="apiPost('/api/apps/rescan').then(refreshAll)">重新扫描 apps/</button>
     </h2>
-    <div id="app-list" class="grid2"></div>
+    <div id="app-list" class="app-list-col"></div>
   </div>
 </div>
 
@@ -176,6 +198,8 @@
 <script>
 let currentConfig = null;
 let installedApps = [];
+let dragSrcId = null;
+let isDragging = false;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -255,6 +279,23 @@ async function saveRegistryUrl() {
   if (res.ok) toast('商店源已保存');
 }
 
+async function persistAppOrder(newOrderIds) {
+  const res = await apiPost('/api/apps/reorder', { order: newOrderIds });
+  if (res.ok) {
+    toast('桌面排序已保存并实时同步');
+    await refreshAll();
+  }
+}
+
+async function moveApp(id, targetIdx) {
+  const ids = installedApps.map((a) => a.id);
+  const from = ids.indexOf(id);
+  if (from < 0 || targetIdx < 0 || targetIdx >= ids.length || from === targetIdx) return;
+  ids.splice(from, 1);
+  ids.splice(targetIdx, 0, id);
+  await persistAppOrder(ids);
+}
+
 function renderInstalledApps() {
   const box = document.getElementById('app-list');
   box.innerHTML = '';
@@ -262,9 +303,68 @@ function renderInstalledApps() {
     box.innerHTML = '<div class="muted">暂无已安装应用，可在上方商店一键安装或拖入 .lpa 包。</div>';
     return;
   }
-  installedApps.forEach((app) => {
+  const PAGE_SIZE = 12;
+  // Slot #0 on Page 1 is always the built-in Music app, so enabled installed apps start at slot #1.
+  let activeSlot = 1;
+  let lastPageShown = 0;
+
+  installedApps.forEach((app, idx) => {
+    let slotLabel = '已禁用';
+    if (app.enabled) {
+      const pageNum = Math.floor(activeSlot / PAGE_SIZE) + 1;
+      const posInPage = (activeSlot % PAGE_SIZE) + 1;
+      if (pageNum !== lastPageShown) {
+        const div = document.createElement('div');
+        div.className = 'page-divider';
+        div.textContent = pageNum === 1
+          ? '第 1 页（3 列 × 4 行 · 第 1 格固定为内置「音乐」）'
+          : `第 ${pageNum} 页（3 列 × 4 行）`;
+        box.appendChild(div);
+        lastPageShown = pageNum;
+      }
+      slotLabel = `P${pageNum} · #${posInPage}`;
+      activeSlot += 1;
+    }
+
     const card = document.createElement('div');
     card.className = 'app-card';
+    card.draggable = true;
+    card.dataset.appId = app.id;
+
+    card.ondragstart = (e) => {
+      dragSrcId = app.id;
+      isDragging = true;
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', app.id);
+    };
+    card.ondragend = () => {
+      isDragging = false;
+      dragSrcId = null;
+      card.classList.remove('dragging');
+      box.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    };
+    card.ondragover = (e) => {
+      e.preventDefault();
+      if (dragSrcId && dragSrcId !== app.id) {
+        card.classList.add('drag-over');
+      }
+    };
+    card.ondragleave = () => card.classList.remove('drag-over');
+    card.ondrop = async (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      const srcId = dragSrcId || e.dataTransfer.getData('text/plain');
+      if (!srcId || srcId === app.id) return;
+      const ids = installedApps.map((a) => a.id);
+      const from = ids.indexOf(srcId);
+      const to = ids.indexOf(app.id);
+      if (from >= 0 && to >= 0 && from !== to) {
+        ids.splice(from, 1);
+        ids.splice(to, 0, srcId);
+        await persistAppOrder(ids);
+      }
+    };
 
     const rtTag = app.runtime === 'native'
       ? '<span class="tag amber">Native</span>'
@@ -276,10 +376,20 @@ function renderInstalledApps() {
 
     card.innerHTML = `
       <div class="app-head">
+        <span class="drag-handle" title="拖拽排序">⋮⋮</span>
         <div class="app-icon" style="background:${app.accent || '#3b82f6'}">${iconHtml}</div>
         <div class="app-meta">
-          <div class="app-title">${escapeHtml(app.name)} ${rtTag} ${app.connected ? '<span class="tag green">运行中</span>' : ''}</div>
+          <div class="app-title">
+            ${escapeHtml(app.name)} ${rtTag}
+            <span class="slot-badge">${slotLabel}</span>
+            ${app.connected ? '<span class="tag green">运行中</span>' : ''}
+          </div>
           <div class="app-sub">${escapeHtml(app.id)} · v${escapeHtml(app.version)} · ${escapeHtml(app.subtitle || '')}</div>
+        </div>
+        <div class="row">
+          <button class="mini" data-act="up" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+          <button class="mini" data-act="down" ${idx === installedApps.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+          <button class="mini" data-act="top" ${idx === 0 ? 'disabled' : ''} title="置顶">置顶</button>
         </div>
       </div>
       <div class="row">
@@ -289,6 +399,10 @@ function renderInstalledApps() {
         <button class="danger" data-act="remove">卸载</button>
       </div>
     `;
+
+    card.querySelector('[data-act="up"]').onclick = () => moveApp(app.id, idx - 1);
+    card.querySelector('[data-act="down"]').onclick = () => moveApp(app.id, idx + 1);
+    card.querySelector('[data-act="top"]').onclick = () => moveApp(app.id, 0);
 
     card.querySelector('[data-act="launch"]').onclick = async () => {
       await apiPost('/api/phone/launch/' + encodeURIComponent(app.id));
@@ -435,7 +549,7 @@ function escapeHtml(s) {
 }
 
 refreshAll();
-setInterval(refreshAll, 5000);
+setInterval(() => { if (!isDragging) refreshAll(); }, 5000);
 </script>
 </body>
 </html>

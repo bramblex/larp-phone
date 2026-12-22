@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use larp_phone_protocol::{
-    AppManifest, DEFAULT_FRAME_PIPE, DEFAULT_HEIGHT, DEFAULT_WIDTH, FramePipeClient,
-    MANAGER_VIRTUAL_HOST, OS_VIRTUAL_HOST, app_virtual_host, app_virtual_origin,
-    resolve_webapp_url,
+    AppManifest, CtrlPipeClient, DEFAULT_CTRL_PIPE, DEFAULT_FRAME_PIPE, DEFAULT_HEIGHT,
+    DEFAULT_WIDTH, FramePipeClient, MANAGER_VIRTUAL_HOST, OS_VIRTUAL_HOST, app_virtual_host,
+    app_virtual_origin, resolve_webapp_url,
 };
 use serde_json::{Value, json};
 use tao::dpi::{LogicalSize, PhysicalSize};
@@ -24,7 +24,7 @@ use tao::window::WindowBuilder;
 use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 use crate::backend::BackendSupervisor;
-use crate::bridge::{WebAppHostEvent, WsBridgeConfig, spawn_ws_bridge};
+use crate::bridge::{CtrlBridgeConfig, WebAppHostEvent, spawn_ctrl_bridge};
 use crate::capture::{
     FrameCaptureBackend, PrintWindowBackend, configure_hidden_tool_window, enable_per_monitor_dpi,
 };
@@ -111,10 +111,10 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| manifest.id.clone());
-    let ws_url = std::env::var("LARP_PHONE_WS")
+    let ctrl_pipe = std::env::var("LARP_PHONE_CTRL_PIPE")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "ws://127.0.0.1:19880/ws".to_string());
+        .unwrap_or_else(|| DEFAULT_CTRL_PIPE.to_string());
     let frame_pipe = std::env::var("LARP_PHONE_FRAME_PIPE")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -174,7 +174,7 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
                 }
                 Err(err) => {
                     tracing::error!("backend startup failed for {}: {}", app_id, err);
-                    send_one_shot_ws_toast(&ws_url, &app_id, &err);
+                    send_one_shot_ctrl_toast(&ctrl_pipe, &app_id, &err);
                     return 1;
                 }
             }
@@ -396,9 +396,9 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
             })
             .ok();
 
-        spawn_ws_bridge(
-            WsBridgeConfig {
-                ws_url,
+        spawn_ctrl_bridge(
+            CtrlBridgeConfig {
+                ctrl_pipe,
                 manifest,
                 app_id,
                 width,
@@ -533,18 +533,19 @@ fn run_pipe_capture_loop(
     client.close();
 }
 
-fn send_one_shot_ws_toast(ws_url: &str, app_id: &str, text: &str) {
-    if let Ok((mut sock, _)) = tungstenite::connect(ws_url) {
-        let _ = sock.send(tungstenite::Message::Text(
-            json!({ "type": "hello", "protocol_version": 1, "app_id": app_id }).to_string().into(),
-        ));
-        let _ = sock.send(tungstenite::Message::Text(
-            json!({ "type": "toast", "text": text, "duration_ms": 3000 }).to_string().into(),
-        ));
-        let _ = sock.send(tungstenite::Message::Text(
-            json!({ "type": "exit", "reason": "backend_failed" }).to_string().into(),
-        ));
-        let _ = sock.close(None);
+fn send_one_shot_ctrl_toast(ctrl_pipe: &str, app_id: &str, text: &str) {
+    let mut client = CtrlPipeClient::new(ctrl_pipe);
+    if client.connect().is_ok() {
+        let _ = client.send_line(
+            &json!({ "type": "hello", "protocol_version": 1, "app_id": app_id }).to_string(),
+        );
+        let _ = client.send_line(
+            &json!({ "type": "toast", "text": text, "duration_ms": 3000 }).to_string(),
+        );
+        let _ = client.send_line(
+            &json!({ "type": "exit", "reason": "backend_failed" }).to_string(),
+        );
+        client.close();
     }
 }
 

@@ -4,11 +4,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use larp_phone_protocol::{
-    AppCapabilities, AppManifest, PHONE_PROTOCOL_VERSION, resolve_webapp_url,
+    AppCapabilities, AppManifest, CtrlPipeClient, PHONE_PROTOCOL_VERSION, resolve_webapp_url,
 };
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
-use tungstenite::Message;
 
 #[derive(Debug)]
 pub enum WebAppHostEvent {
@@ -18,8 +17,8 @@ pub enum WebAppHostEvent {
     Terminate,
 }
 
-pub struct WsBridgeConfig {
-    pub ws_url: String,
+pub struct CtrlBridgeConfig {
+    pub ctrl_pipe: String,
     pub manifest: AppManifest,
     pub app_id: String,
     pub width: u32,
@@ -33,80 +32,89 @@ pub struct WsBridgeConfig {
     pub url_template: String,
 }
 
-pub fn spawn_ws_bridge(
-    cfg: WsBridgeConfig,
+/// Duplex NDJSON control bridge over `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`).
+/// Zero TCP sockets, zero WebSocket stack, 100% immune to site CSP.
+pub fn spawn_ctrl_bridge(
+    cfg: CtrlBridgeConfig,
     proxy: EventLoopProxy<WebAppHostEvent>,
     out_rx: mpsc::Receiver<String>,
     shutdown: Arc<AtomicBool>,
 ) {
     std::thread::Builder::new()
-        .name("larp-webapp-ws-bridge".into())
+        .name("larp-webapp-ctrl-bridge".into())
         .spawn(move || {
             let mut active_proxy = cfg.initial_proxy.clone();
             let mut last_settings = cfg.initial_settings.clone();
+            let mut client = CtrlPipeClient::new(&cfg.ctrl_pipe);
 
             while !shutdown.load(Ordering::Relaxed) {
-                match tungstenite::connect(&cfg.ws_url) {
-                    Ok((mut sock, _)) => {
-                        let caps: AppCapabilities = cfg.manifest.capabilities;
-                        let hello = json!({
-                            "type": "hello",
-                            "protocol_version": PHONE_PROTOCOL_VERSION,
-                            "app_id": cfg.app_id,
-                            "name": cfg.manifest.name,
-                            "subtitle": cfg.manifest.subtitle,
-                            "accent": cfg.manifest.accent,
-                            "width": cfg.width,
-                            "height": cfg.height,
-                            "capabilities": caps
-                        });
-                        if sock.send(Message::Text(hello.to_string().into())).is_err() {
-                            std::thread::sleep(Duration::from_millis(1200));
-                            continue;
-                        }
-                        if let tungstenite::stream::MaybeTlsStream::Plain(ref tcp) = *sock.get_ref() {
-                            let _ = tcp.set_nonblocking(true);
-                        }
+                if client.connect().is_err() {
+                    std::thread::sleep(Duration::from_millis(600));
+                    continue;
+                }
 
-                        while !shutdown.load(Ordering::Relaxed) {
-                            while let Ok(msg) = out_rx.try_recv() {
-                                if sock.send(Message::Text(msg.into())).is_err() {
-                                    break;
-                                }
-                            }
-                            match sock.read() {
-                                Ok(Message::Text(txt)) => {
-                                    if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                                        handle_incoming(
-                                            &val,
-                                            &cfg,
-                                            &mut active_proxy,
-                                            &mut last_settings,
-                                            &mut sock,
-                                            &proxy,
-                                        );
-                                        if val.get("type").and_then(|v| v.as_str()) == Some("lifecycle")
-                                            && val.get("state").and_then(|v| v.as_str()) == Some("terminate")
-                                        {
-                                            return;
-                                        }
+                let caps: AppCapabilities = cfg.manifest.capabilities;
+                let hello = json!({
+                    "type": "hello",
+                    "protocol_version": PHONE_PROTOCOL_VERSION,
+                    "app_id": cfg.app_id,
+                    "name": cfg.manifest.name,
+                    "subtitle": cfg.manifest.subtitle,
+                    "accent": cfg.manifest.accent,
+                    "width": cfg.width,
+                    "height": cfg.height,
+                    "capabilities": caps
+                });
+                if client.send_line(&hello.to_string()).is_err() {
+                    std::thread::sleep(Duration::from_millis(600));
+                    continue;
+                }
+
+                while !shutdown.load(Ordering::Relaxed) {
+                    let mut had_activity = false;
+
+                    while let Ok(msg) = out_rx.try_recv() {
+                        had_activity = true;
+                        if client.send_line(&msg).is_err() {
+                            break;
+                        }
+                    }
+                    if !client.is_connected() {
+                        break;
+                    }
+
+                    match client.poll_lines() {
+                        Ok(lines) => {
+                            for line in lines {
+                                had_activity = true;
+                                if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                                    handle_incoming(
+                                        &val,
+                                        &cfg,
+                                        &mut active_proxy,
+                                        &mut last_settings,
+                                        &mut client,
+                                        &proxy,
+                                    );
+                                    if val.get("type").and_then(|v| v.as_str()) == Some("lifecycle")
+                                        && val.get("state").and_then(|v| v.as_str()) == Some("terminate")
+                                    {
+                                        return;
                                     }
                                 }
-                                Ok(Message::Close(_)) => break,
-                                Ok(_) => {}
-                                Err(tungstenite::Error::Io(ref e))
-                                    if e.kind() == std::io::ErrorKind::WouldBlock =>
-                                {
-                                    std::thread::sleep(Duration::from_millis(8));
-                                }
-                                Err(_) => break,
                             }
                         }
-                        let _ = proxy.send_event(WebAppHostEvent::SetStreaming(false));
+                        Err(_) => break,
                     }
-                    Err(_) => {}
+
+                    if !had_activity {
+                        std::thread::sleep(Duration::from_millis(6));
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(1200));
+
+                client.close();
+                let _ = proxy.send_event(WebAppHostEvent::SetStreaming(false));
+                std::thread::sleep(Duration::from_millis(600));
             }
         })
         .ok();
@@ -119,12 +127,12 @@ fn dispatch_js(payload: &Value) -> String {
     )
 }
 
-fn handle_incoming<S: std::io::Read + std::io::Write>(
+fn handle_incoming(
     val: &Value,
-    cfg: &WsBridgeConfig,
+    cfg: &CtrlBridgeConfig,
     active_proxy: &mut String,
     last_settings: &mut Value,
-    sock: &mut tungstenite::WebSocket<S>,
+    client: &mut CtrlPipeClient,
     proxy: &EventLoopProxy<WebAppHostEvent>,
 ) {
     match val.get("type").and_then(|v| v.as_str()) {
@@ -134,7 +142,7 @@ fn handle_incoming<S: std::io::Read + std::io::Write>(
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
             if let Some(prof) = val.get("profile") {
-                maybe_reload_url(prof, cfg, last_settings, sock, proxy, false);
+                maybe_reload_url(prof, cfg, last_settings, client, proxy, false);
                 *last_settings = prof.clone();
                 let payload = json!({
                     "type": "profile",
@@ -156,7 +164,7 @@ fn handle_incoming<S: std::io::Read + std::io::Write>(
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
             if let Some(settings) = val.get("settings") {
-                maybe_reload_url(settings, cfg, last_settings, sock, proxy, true);
+                maybe_reload_url(settings, cfg, last_settings, client, proxy, true);
                 if let Some(next_proxy) = settings.get("proxy").and_then(|v| v.as_str()) {
                     if next_proxy.trim() != active_proxy.as_str() {
                         *active_proxy = next_proxy.trim().to_string();
@@ -165,7 +173,7 @@ fn handle_incoming<S: std::io::Read + std::io::Write>(
                             "text": "代理已保存，重新打开本应用后生效",
                             "duration_ms": 2200
                         });
-                        let _ = sock.send(Message::Text(toast.to_string().into()));
+                        let _ = client.send_line(&toast.to_string());
                     }
                 }
                 *last_settings = settings.clone();
@@ -217,17 +225,17 @@ fn handle_incoming<S: std::io::Read + std::io::Write>(
         Some("ping") => {
             let ts = val.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
             let pong = json!({ "type": "pong", "ts": ts });
-            let _ = sock.send(Message::Text(pong.to_string().into()));
+            let _ = client.send_line(&pong.to_string());
         }
         _ => {}
     }
 }
 
-fn maybe_reload_url<S: std::io::Read + std::io::Write>(
+fn maybe_reload_url(
     next_settings: &Value,
-    cfg: &WsBridgeConfig,
+    cfg: &CtrlBridgeConfig,
     prev_settings: &Value,
-    sock: &mut tungstenite::WebSocket<S>,
+    client: &mut CtrlPipeClient,
     proxy: &EventLoopProxy<WebAppHostEvent>,
     notify_toast: bool,
 ) {
@@ -256,6 +264,6 @@ fn maybe_reload_url<S: std::io::Read + std::io::Write>(
             "text": "设置已更新，正在刷新页面",
             "duration_ms": 1400
         });
-        let _ = sock.send(Message::Text(toast.to_string().into()));
+        let _ = client.send_line(&toast.to_string());
     }
 }

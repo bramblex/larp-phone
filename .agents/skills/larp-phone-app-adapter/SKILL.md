@@ -14,11 +14,11 @@ Build or adapt any web site, static H5 app, local HTTP backend (Python / Node / 
 ## Reference Docs & Scripts
 
 Read only the references needed for your chosen track:
-- Protocol, `app.json` manifest, VirtualHost, `window.larpPhoneApp` SDK & `LPH1`/`LPF1` Named Pipe: [references/protocol-and-manifest.md](./references/protocol-and-manifest.md)
+- Protocol, `app.json` manifest, VirtualHost, `window.larpPhoneApp` SDK & Dual Named Pipes (`LarpPhoneCtrl` + `LarpPhoneFrame`): [references/protocol-and-manifest.md](./references/protocol-and-manifest.md)
 - Adaptation tracks (Remote URL / Static H5 / Managed Backend / Explicit Native): [references/adaptation-tracks.md](./references/adaptation-tracks.md)
 - `512×1024` 10-key UX, lifecycle, Job Object cleanup & `.lpa` packaging: [references/ux-and-packaging.md](./references/ux-and-packaging.md)
 - Static `app.json` & `.lpa` validator: [scripts/validate_lpa.py](./scripts/validate_lpa.py)
-- Zero-GTA6 end-to-end WS + `LPH1`/`LPF1` Named Pipe & screenshot verifier: [scripts/mock_phone_verifier.py](./scripts/mock_phone_verifier.py)
+- Zero-GTA6 end-to-end Dual Named Pipe & screenshot verifier: [scripts/mock_phone_verifier.py](./scripts/mock_phone_verifier.py)
 
 ---
 
@@ -33,7 +33,7 @@ In LarpPhone, **`runtime` defaults to `"webapp"`** — you write **ZERO streamin
 | **Track 1: Remote Website** *(default)* | omitted (`"webapp"`) | X, TikTok, Bilibili Live, YouTube, web portals | **~10 KB** (0 `.exe`) | `app.json` + `icon.png` + `scripts/*.js` (+ optional `styles/*.css`) + `LICENSE` |
 | **Track 2: Static Local H5** *(default)* | omitted (`"webapp"`) | Notes, comics/novel reader, GTA dashboard, H5 mini-games | **~15 KB** (0 `.exe`) | `app.json` (`webapp.static_dir: "www"`) + `www/` + `icon.png` + `LICENSE` |
 | **Track 3: Managed Local Backend + Web UI** *(default)* | omitted (`"webapp"`) | Python / Node / Go / Rust / `.exe` local HTTP server + mobile Web UI | **~20 KB–20 MB** (no Electron!) | `app.json` (`webapp.backend` + `url: "/..."`) + backend script/bin + `icon.png` + `LICENSE` |
-| **Track 4: Explicit Native Direct-Pipe** | **`"native"`** *(must be explicit)* | 60 FPS native emulators (`gba-emu`), native WGC/DX capture, legacy desktop apps | Varies | `app.json` (`"runtime": "native"`, `entry.cmd`) + `.exe` + WS & stdlib `LPH1`/`LPF1` Named Pipe |
+| **Track 4: Explicit Native Direct-Pipe** | **`"native"`** *(must be explicit)* | 60 FPS native emulators (`gba-emu`), native WGC/DX capture | Varies | `app.json` (`"runtime": "native"`, `entry.cmd`) + `.exe` + Dual Named Pipes (`LarpPhoneCtrl` NDJSON + `LarpPhoneFrame` `LPH1`/`LPF1`) |
 
 > **Default rule**: Always prefer **Track 1 / 2 / 3 (`runtime: "webapp"`)**. Only set `"runtime": "native"` when WebView2 is genuinely unsuitable (e.g. cycle-accurate 60 FPS emulator or native GPU/WGC capture).
 
@@ -57,7 +57,8 @@ For **Track 1 / 2 / 3 (WebApp)**:
 - For **Track 3 (`webapp.backend`)**: read `LARP_BACKEND_PORT`, `LARP_PHONE_DATA_DIR`, and `LARP_WEBAPP_ORIGIN` from env; bind `127.0.0.1:<LARP_BACKEND_PORT>`, expose `ready_path` (e.g. `/health`), and write all persistent state inside `LARP_PHONE_DATA_DIR`.
 
 For **Track 4 (Explicit Native)**:
-- Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) using standard file write APIs (`OpenOptions::write(true)` in Rust, `fs.openSync(pipe, 'w')` in Node, `open(pipe, 'wb', buffering=0)` in Python — **zero Win32 FFI, zero helper subprocess**).
+- Connect control plane via `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`) using duplex file I/O (`OpenOptions::read(true).write(true)` + `PeekNamedPipe` on Windows) speaking newline-delimited JSON (NDJSON: `hello`/`welcome`/`input`/`lifecycle`/`config_update`/`ping`/`pong`/`exit`).
+- Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) using standard file write APIs (`OpenOptions::write(true)` in Rust, `fs.openSync(pipe, 'w')` in Node, `open(pipe, 'wb', buffering=0)` in Python — **zero helper subprocess**).
 - Write 1 `LPH1` handshake (`"LPH1"` + `ver=1` + `flags=0` + `u16 app_id_len` + `app_id`), then `LPF1` frames (`"LPF1"` + `u16 w` + `u16 h` + `u8 fmt` + `u8 flags` + `u16 0` + `u32 len` + pixels).
 - **Stop producing frames immediately on `blur` / `suspend`** (LarpPhone drains 500 ms blur grace in a 64 KiB bucket, then backpressure-freezes rogue background streams).
 

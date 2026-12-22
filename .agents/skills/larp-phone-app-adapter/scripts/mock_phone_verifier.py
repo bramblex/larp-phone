@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """
-Zero-GTA6 end-to-end WS + LPH1/LPF1 Named Pipe verifier for LarpPhoneApps (WebApp & Native).
+Zero-GTA6 end-to-end Dual Named Pipe verifier for LarpPhoneApps (WebApp & Native).
 Pure Python 3 stdlib (zero external packages required).
+
+Verifies BOTH channels cleanly isolated:
+  - Control Plane: Duplex Named Pipe (`LARP_PHONE_CTRL_PIPE`, NDJSON: hello/welcome/ping/input/lifecycle/exit)
+  - Video Plane  : Unidirectional Named Pipe (`LARP_PHONE_FRAME_PIPE`, LPH1 + LPF1 512x1024 frames)
 
 Supports BOTH:
   - Default `runtime: "webapp"` apps (spawns `larp-phone.exe webapp-host --manifest <app.json> --mode phone`)
@@ -9,22 +13,18 @@ Supports BOTH:
 
 Usage:
   python mock_phone_verifier.py --manifest path/to/app.json --dump-png preview.png
-  python mock_phone_verifier.py --wait-only --port 19880 --dump-png preview.png
+  python mock_phone_verifier.py --wait-only --dump-png preview.png
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import ctypes
-import hashlib
 import json
 import mmap
 import os
-import socket
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -32,14 +32,11 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LPS1_HEADER_SIZE = 64
 LPS1_HEADER_FMT = "<4sIIIIIQQIIII8s"
 FLAG_FLIP_Y = 1 << 1
-FLAG_SEQLOCK = 1 << 4
 FLAG_TRIPLE_BUFFER = 1 << 5
 TRIPLE_BUFFER_SLOTS = 3
-SLOT_NONE = 0xFFFFFFFF
 
 LPF1_FORMAT_BGRA8 = 0
 LPF1_FORMAT_RGBA8 = 1
@@ -47,6 +44,7 @@ LPF1_FLAG_FLIP_Y = 1 << 0
 
 # Win32 Named Pipe constants
 PIPE_ACCESS_INBOUND = 0x00000001
+PIPE_ACCESS_DUPLEX = 0x00000003
 PIPE_TYPE_BYTE = 0x00000000
 PIPE_READMODE_BYTE = 0x00000000
 PIPE_WAIT = 0x00000000
@@ -102,7 +100,6 @@ def pixels_to_rgb(pixels: bytes, width: int, height: int, fmt: int, flip_y: bool
     return bytes(rgb)
 
 
-# Kept for OS `Local\LarpPhoneStreamFB` inspection helpers
 def read_lps1_header(shm_name: str) -> dict[str, Any] | None:
     try:
         mm = mmap.mmap(-1, LPS1_HEADER_SIZE, tagname=shm_name, access=mmap.ACCESS_READ)
@@ -169,6 +166,151 @@ def read_lps1_frame_rgb(shm_name: str, width: int, height: int) -> tuple[dict[st
     return hdr, pixels_to_rgb(pixels, width, height, fmt, (flags & FLAG_FLIP_Y) != 0)
 
 
+def _bind_kernel32() -> ctypes.WinDLL:
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateNamedPipeW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    k32.CreateNamedPipeW.restype = ctypes.c_void_p
+    k32.ConnectNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.ConnectNamedPipe.restype = ctypes.c_int
+    k32.PeekNamedPipe.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+    ]
+    k32.PeekNamedPipe.restype = ctypes.c_int
+    k32.ReadFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+    ]
+    k32.ReadFile.restype = ctypes.c_int
+    k32.WriteFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+    ]
+    k32.WriteFile.restype = ctypes.c_int
+    k32.FlushFileBuffers.argtypes = [ctypes.c_void_p]
+    k32.FlushFileBuffers.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.DisconnectNamedPipe.argtypes = [ctypes.c_void_p]
+    return k32
+
+
+class MockCtrlPipeConn:
+    """Single-threaded non-deadlocking duplex NDJSON Named Pipe connection."""
+
+    def __init__(self, k32: ctypes.WinDLL, handle: int) -> None:
+        self._k32 = k32
+        self._handle = handle
+        self._buf = bytearray()
+        self._closed = False
+
+    def send_json(self, obj: dict[str, Any]) -> None:
+        if self._closed:
+            raise ConnectionError("Control pipe closed")
+        raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        written = ctypes.c_uint32(0)
+        ok = self._k32.WriteFile(ctypes.c_void_p(self._handle), raw, len(raw), ctypes.byref(written), None)
+        if not ok or written.value != len(raw):
+            raise ConnectionError(f"WriteFile failed on ctrl pipe: err={ctypes.get_last_error()}")
+        self._k32.FlushFileBuffers(ctypes.c_void_p(self._handle))
+
+    def recv_json(self, timeout: float = 2.0) -> dict[str, Any] | None:
+        deadline = time.monotonic() + timeout
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                line = bytes(self._buf[:nl]).decode("utf-8", errors="replace").strip()
+                del self._buf[: nl + 1]
+                if line:
+                    return json.loads(line)
+                continue
+            if self._closed:
+                raise ConnectionError("Control pipe closed")
+            avail = ctypes.c_uint32(0)
+            ok = self._k32.PeekNamedPipe(
+                ctypes.c_void_p(self._handle), None, 0, None, ctypes.byref(avail), None
+            )
+            if not ok:
+                raise ConnectionError(f"Control pipe peer disconnected: err={ctypes.get_last_error()}")
+            if avail.value > 0:
+                to_read = min(avail.value, 65536)
+                chunk = ctypes.create_string_buffer(to_read)
+                got = ctypes.c_uint32(0)
+                rok = self._k32.ReadFile(
+                    ctypes.c_void_p(self._handle), chunk, to_read, ctypes.byref(got), None
+                )
+                if not rok or got.value == 0:
+                    raise ConnectionError("Control pipe EOF")
+                self._buf.extend(chunk.raw[: got.value])
+                continue
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.005)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._k32.DisconnectNamedPipe(ctypes.c_void_p(self._handle))
+            self._k32.CloseHandle(ctypes.c_void_p(self._handle))
+
+
+class MockCtrlPipeServer:
+    """Pure-stdlib Windows duplex Named Pipe server speaking NDJSON."""
+
+    def __init__(self, pipe_name: str) -> None:
+        self.pipe_name = pipe_name
+        self._k32 = _bind_kernel32()
+        self._connected_handle: int | None = None
+        self._connected_ev = threading.Event()
+        self._stop = threading.Event()
+        self._handle = self._k32.CreateNamedPipeW(
+            pipe_name,
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            64 * 1024,
+            64 * 1024,
+            0,
+            None,
+        )
+        if not self._handle or self._handle == INVALID_HANDLE_VALUE:
+            raise OSError(f"CreateNamedPipeW(ctrl) failed: err={ctypes.get_last_error()}")
+        self._handle = int(self._handle)
+        self._thread = threading.Thread(target=self._wait_connect, daemon=True)
+        self._thread.start()
+
+    def _wait_connect(self) -> None:
+        ok = self._k32.ConnectNamedPipe(ctypes.c_void_p(self._handle), None)
+        err = ctypes.get_last_error()
+        if (ok or err == ERROR_PIPE_CONNECTED) and not self._stop.is_set():
+            self._connected_handle = self._handle
+            self._connected_ev.set()
+
+    def accept(self, timeout: float) -> MockCtrlPipeConn | None:
+        if not self._connected_ev.wait(timeout):
+            return None
+        assert self._connected_handle is not None
+        h = self._connected_handle
+        self._handle = 0
+        return MockCtrlPipeConn(self._k32, h)
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._handle:
+            try:
+                with open(self.pipe_name, "r+b", buffering=0):
+                    pass
+            except OSError:
+                pass
+            try:
+                self._k32.CloseHandle(ctypes.c_void_p(self._handle))
+            except Exception:
+                pass
+            self._handle = 0
+
+
 class MockFramePipeServer:
     """Pure-stdlib Windows Named Pipe server speaking LPH1 + LPF1."""
 
@@ -181,24 +323,7 @@ class MockFramePipeServer:
         self.latest_frame: tuple[dict[str, Any], bytes] | None = None
         self.latest_non_blank: tuple[dict[str, Any], bytes] | None = None
         self.last_frame_time = 0.0
-        self._handles: list[int] = []
-
-        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._k32.CreateNamedPipeW.argtypes = [
-            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-        ]
-        self._k32.CreateNamedPipeW.restype = ctypes.c_void_p
-        self._k32.ConnectNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        self._k32.ConnectNamedPipe.restype = ctypes.c_int
-        self._k32.ReadFile.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
-            ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
-        ]
-        self._k32.ReadFile.restype = ctypes.c_int
-        self._k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        self._k32.DisconnectNamedPipe.argtypes = [ctypes.c_void_p]
-
+        self._k32 = _bind_kernel32()
         self._thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._thread.start()
 
@@ -214,7 +339,7 @@ class MockFramePipeServer:
             None,
         )
         if not h or h == INVALID_HANDLE_VALUE:
-            raise OSError(f"CreateNamedPipeW failed: err={ctypes.get_last_error()}")
+            raise OSError(f"CreateNamedPipeW(frame) failed: err={ctypes.get_last_error()}")
         return int(h)
 
     def _read_exact(self, handle: int, n: int) -> bytes | None:
@@ -236,8 +361,6 @@ class MockFramePipeServer:
                 h = self._create_instance()
             except OSError:
                 return
-            with self._lock:
-                self._handles.append(h)
             ok = self._k32.ConnectNamedPipe(ctypes.c_void_p(h), None)
             err = ctypes.get_last_error()
             if not ok and err != ERROR_PIPE_CONNECTED:
@@ -253,7 +376,7 @@ class MockFramePipeServer:
             hs_hdr = self._read_exact(handle, 8)
             if not hs_hdr or hs_hdr[:4] != b"LPH1":
                 return
-            ver, flags, id_len = struct.unpack_from("<BBH", hs_hdr, 4)
+            ver, _flags, id_len = struct.unpack_from("<BBH", hs_hdr, 4)
             if ver != 1 or id_len == 0 or id_len > 128:
                 return
             id_bytes = self._read_exact(handle, id_len)
@@ -306,118 +429,9 @@ class MockFramePipeServer:
     def close(self) -> None:
         self._stop.set()
         try:
-            # Poke waiting ConnectNamedPipe so accept thread exits cleanly
             with open(self.pipe_name, "wb") as f:
                 f.write(b"")
         except OSError:
-            pass
-
-
-class MinimalWsConn:
-    def __init__(self, sock: socket.socket) -> None:
-        self.sock = sock
-        self._buf = bytearray()
-
-    def _recv_exact(self, n: int, timeout: float) -> bytes:
-        self.sock.settimeout(timeout)
-        while len(self._buf) < n:
-            chunk = self.sock.recv(max(4096, n - len(self._buf)))
-            if not chunk:
-                raise ConnectionError("WebSocket peer closed connection")
-            self._buf.extend(chunk)
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
-        return out
-
-    def handshake(self, timeout: float = 5.0) -> None:
-        self.sock.settimeout(timeout)
-        while b"\r\n\r\n" not in self._buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("Peer closed during HTTP upgrade")
-            self._buf.extend(chunk)
-        sep = self._buf.index(b"\r\n\r\n")
-        header_raw = bytes(self._buf[:sep]).decode("latin-1")
-        del self._buf[: sep + 4]
-
-        ws_key = None
-        for line in header_raw.split("\r\n")[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                if k.strip().lower() == "sec-websocket-key":
-                    ws_key = v.strip()
-        if not ws_key:
-            raise ValueError("Missing Sec-WebSocket-Key header")
-
-        accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-        resp = (
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-        )
-        self.sock.sendall(resp.encode("ascii"))
-
-    def send_text(self, text: str) -> None:
-        payload = text.encode("utf-8")
-        hdr = bytearray([0x81])
-        length = len(payload)
-        if length < 126:
-            hdr.append(length)
-        elif length < 65536:
-            hdr.append(126)
-            hdr.extend(struct.pack("!H", length))
-        else:
-            hdr.append(127)
-            hdr.extend(struct.pack("!Q", length))
-        self.sock.sendall(bytes(hdr) + payload)
-
-    def send_json(self, obj: dict[str, Any]) -> None:
-        self.send_text(json.dumps(obj, ensure_ascii=False))
-
-    def recv_json(self, timeout: float = 2.0) -> dict[str, Any] | None:
-        deadline = time.monotonic() + timeout
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                return None
-            try:
-                b0, b1 = self._recv_exact(2, rem)
-            except (TimeoutError, socket.timeout):
-                return None
-
-            opcode = b0 & 0x0F
-            masked = (b1 & 0x80) != 0
-            length = b1 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._recv_exact(2, 2.0))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._recv_exact(8, 2.0))[0]
-            mask_key = self._recv_exact(4, 2.0) if masked else b""
-            payload = bytearray(self._recv_exact(length, 5.0))
-            if masked:
-                for i in range(length):
-                    payload[i] ^= mask_key[i & 3]
-
-            if opcode == 0x8:
-                raise ConnectionError("Peer sent WebSocket Close frame")
-            if opcode == 0x9:
-                pong_hdr = bytearray([0x8A, len(payload)]) if len(payload) < 126 else bytearray([0x8A, 0])
-                self.sock.sendall(bytes(pong_hdr) + (bytes(payload) if len(payload) < 126 else b""))
-                continue
-            if opcode == 0xA:
-                continue
-            if opcode == 0x1:
-                return json.loads(payload.decode("utf-8"))
-
-    def close(self) -> None:
-        try:
-            self.sock.sendall(b"\x88\x00")
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
             pass
 
 
@@ -442,12 +456,12 @@ def find_larp_phone_exe(override: str | None) -> Path | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Mock LarpPhone WS + LPH1/LPF1 Named Pipe verifier")
+    parser = argparse.ArgumentParser(description="Mock LarpPhone Dual Named Pipe verifier (Ctrl NDJSON + LPH1/LPF1)")
     parser.add_argument("--manifest", help="Path to app.json (spawns WebApp host or native app automatically)")
     parser.add_argument("--phone-exe", help="Path to larp-phone.exe (auto-detected for webapp runtime)")
     parser.add_argument("--wait-only", action="store_true", help="Do not spawn; wait for app to connect")
-    parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--pipe-name", help="Override Named Pipe path (default unique mock pipe)")
+    parser.add_argument("--ctrl-pipe", help="Override Control Named Pipe path")
+    parser.add_argument("--pipe-name", help="Override Frame Named Pipe path")
     parser.add_argument("--timeout", type=float, default=18.0)
     parser.add_argument("--dump-png", help="Save captured 512x1024 LPF1 frame to this PNG path")
     parser.add_argument("--keys", default="down,up,confirm", help="Comma-separated logical keys to send")
@@ -458,22 +472,20 @@ def main() -> int:
         parser.error("Provide --manifest <app.json> or --wait-only")
 
     width, height = 512, 1024
-    listen_port = args.port if args.port > 0 else (19880 if args.wait_only else 0)
-    pipe_name = args.pipe_name or (r"\\.\pipe\LarpPhoneFrame" if args.wait_only else rf"\\.\pipe\LarpPhoneFrame_Mock_{os.getpid()}")
+    ctrl_pipe = args.ctrl_pipe or (
+        r"\\.\pipe\LarpPhoneCtrl" if args.wait_only else rf"\\.\pipe\LarpPhoneCtrl_Mock_{os.getpid()}"
+    )
+    frame_pipe = args.pipe_name or (
+        r"\\.\pipe\LarpPhoneFrame" if args.wait_only else rf"\\.\pipe\LarpPhoneFrame_Mock_{os.getpid()}"
+    )
 
-    pipe_srv = MockFramePipeServer(pipe_name)
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", listen_port))
-    srv.listen(4)
-    actual_port = srv.getsockname()[1]
-    ws_url = f"ws://127.0.0.1:{actual_port}/ws"
-    print(f"[INFO] Mock LarpPhone listening on {ws_url} | Frame Pipe: {pipe_name}")
+    ctrl_srv = MockCtrlPipeServer(ctrl_pipe)
+    frame_srv = MockFramePipeServer(frame_pipe)
+    print(f"[INFO] Mock LarpPhone ready | Ctrl Pipe: {ctrl_pipe} | Frame Pipe: {frame_pipe}")
 
     child: subprocess.Popen[bytes] | None = None
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
     mf: dict[str, Any] = {}
-    expected_app_id: str | None = None
     results: list[tuple[str, bool, str]] = []
 
     def record(name: str, ok: bool, detail: str) -> None:
@@ -497,8 +509,8 @@ def main() -> int:
 
             phone_exe = find_larp_phone_exe(args.phone_exe)
             env = os.environ.copy()
-            env["LARP_PHONE_WS"] = ws_url
-            env["LARP_PHONE_FRAME_PIPE"] = pipe_name
+            env["LARP_PHONE_CTRL_PIPE"] = ctrl_pipe
+            env["LARP_PHONE_FRAME_PIPE"] = frame_pipe
             env["LARP_PHONE_APP_ID"] = expected_app_id
             env["LARP_PHONE_WIDTH"] = str(width)
             env["LARP_PHONE_HEIGHT"] = str(height)
@@ -525,15 +537,11 @@ def main() -> int:
             print(f"[INFO] Spawning ({runtime}): {spawn_argv} (cwd={cwd_path})")
             child = subprocess.Popen(spawn_argv, cwd=str(cwd_path), env=env)
 
-        srv.settimeout(args.timeout)
-        try:
-            client_sock, addr = srv.accept()
-        except TimeoutError:
-            record("ws_connect", False, f"No app connected within {args.timeout}s")
+        conn = ctrl_srv.accept(timeout=args.timeout)
+        if conn is None:
+            record("ctrl_connect", False, f"No app connected to {ctrl_pipe} within {args.timeout}s")
             return 1
-        conn = MinimalWsConn(client_sock)
-        conn.handshake(timeout=5.0)
-        record("ws_connect", True, f"Connected from {addr[0]}:{addr[1]}")
+        record("ctrl_connect", True, f"Connected on {ctrl_pipe}")
 
         hello = conn.recv_json(timeout=5.0)
         if not hello or hello.get("type") != "hello":
@@ -588,7 +596,7 @@ def main() -> int:
             except ConnectionError:
                 record("lpf1_frame", False, "App disconnected before producing a frame")
                 return 1
-            hs_id, fcount, _ft, latest, non_blank = pipe_srv.snapshot()
+            hs_id, _fcount, _ft, latest, non_blank = frame_srv.snapshot()
             if non_blank is not None:
                 frame_res = non_blank
                 break
@@ -603,10 +611,10 @@ def main() -> int:
         )
 
         if frame_res is None:
-            record("lpf1_frame", False, f"No LPF1 512x1024 frame on {pipe_name} within {args.timeout}s")
+            record("lpf1_frame", False, f"No LPF1 512x1024 frame on {frame_pipe} within {args.timeout}s")
         else:
             meta, rgb = frame_res
-            _, fcount, _, _, _ = pipe_srv.snapshot()
+            _, fcount, _, _, _ = frame_srv.snapshot()
             non_zero = any(b != 0 for b in rgb[::97])
             fmt_label = "BGRA8" if meta["format"] == LPF1_FORMAT_BGRA8 else "RGBA8"
             record("lpf1_frame", True, f"frames={fcount}, {meta['width']}x{meta['height']}, fmt={fmt_label}, non_black={non_zero}")
@@ -651,11 +659,10 @@ def main() -> int:
             conn.send_json({"type": "lifecycle", "state": "blur"})
         except Exception:
             pass
-        # Allow up to 450 ms blur grace, then verify zero new frames arrive for 600 ms
         time.sleep(0.45)
-        _, count_after_grace, _, _, _ = pipe_srv.snapshot()
+        _, count_after_grace, _, _, _ = frame_srv.snapshot()
         time.sleep(0.6)
-        _, count_later, _, _, _ = pipe_srv.snapshot()
+        _, count_later, _, _, _ = frame_srv.snapshot()
         idle_ok = count_later == count_after_grace
         record(
             "blur_idle",
@@ -681,8 +688,8 @@ def main() -> int:
             print(f"[INFO] Observed app messages: {extra_msgs}")
         conn.close()
     finally:
-        srv.close()
-        pipe_srv.close()
+        ctrl_srv.close()
+        frame_srv.close()
         if child is not None and child.poll() is None:
             try:
                 child.kill()

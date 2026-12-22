@@ -19,7 +19,74 @@ impl Default for ServerConfig {
 }
 
 fn default_port() -> u16 {
-    19880
+    0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeInfo {
+    pub pid: u32,
+    pub http_port: u16,
+    pub ctrl_pipe: String,
+    pub frame_pipe: String,
+}
+
+impl RuntimeInfo {
+    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, format!("{body}\n"))?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Option<Self> {
+        let raw = fs::read_to_string(path).ok()?;
+        serde_json::from_str::<Self>(&raw).ok()
+    }
+}
+
+pub fn probe_live_http_port(port: u16) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = format!(
+        "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 256];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+        }
+        _ => false,
+    }
+}
+
+pub fn read_live_runtime_info(path: &Path) -> Option<RuntimeInfo> {
+    let info = RuntimeInfo::load(path)?;
+    if probe_live_http_port(info.http_port) {
+        Some(info)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -156,6 +223,10 @@ impl PhoneConfig {
 
     pub fn resolve_manager_webview_dir(&self, config_path: &Path) -> PathBuf {
         config_base_dir(config_path).join(".webview").join("manager")
+    }
+
+    pub fn resolve_runtime_info_path(&self, config_path: &Path) -> PathBuf {
+        config_base_dir(config_path).join("larp-phone.runtime.json")
     }
 
     pub fn effective_active_profile(&self) -> String {

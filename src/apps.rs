@@ -216,6 +216,29 @@ pub fn save_app_profile(
     Ok(path)
 }
 
+/// Persists explicit desktop ordering by assigning `sort_order = (idx + 1) * 10`
+/// to each app profile in the active profile set while preserving all other profile fields.
+pub fn save_apps_order(
+    profiles_dir: &Path,
+    profile_set: &str,
+    ordered_ids: &[String],
+) -> Result<usize, String> {
+    let mut updated = 0usize;
+    let mut seen = HashSet::new();
+    for raw_id in ordered_ids {
+        let clean = validate_safe_slug(raw_id, "app id")?;
+        if !seen.insert(clean.clone()) {
+            continue;
+        }
+        updated += 1;
+        let mut prof = load_app_profile(profiles_dir, profile_set, &clean).unwrap_or_default();
+        prof.sort_order = (updated as i32) * 10;
+        save_app_profile(profiles_dir, profile_set, &clean, &prof)
+            .map_err(|e| format!("保存应用 {clean} 排序失败: {e}"))?;
+    }
+    Ok(updated)
+}
+
 pub fn merge_settings(
     schema: &[SettingSchemaField],
     overrides: &serde_json::Map<String, serde_json::Value>,

@@ -12,9 +12,9 @@ GTA6 (`larp`) 游戏内统一 WebView2 手机系统与 **LarpPhoneApp** 运行�
 
 | Invocation | Role |
 |---|---|
-| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders OS Home/Music/Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer), watches `Local\LarpPhoneStatus` (`LPST`), handles 11-key input hijack, and serves internal WebSocket App Bus (`ws://127.0.0.1:19880/ws`). |
-| `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: opens a dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install, Profile settings, Music library, and App login windows — **never launches external Chrome/Edge**. |
-| `larp-phone.exe webapp-host ...` | **Hidden WebApp Host** (spawned per running WebApp): hosts the app's VirtualHost (`http://<app_id>.larpphone.local/`), supervises optional managed local backend (`python`/`node`/`.exe`), injects frozen `window.larpPhoneApp` JS SDK, and streams `512×1024` BGRA8 frames over the unified Named Pipe (`\\.\pipe\LarpPhoneFrame`, `LPH1`+`LPF1`). |
+| `larp-phone.exe [--config <path>] [--watch-pid <pid>] [--always-open]` | **Phone OS Host**: renders OS Home (3×4 multi-page + edge flip + `LB`/`RB` paging) / Music / Toast UI via hidden system WebView2 (`http://os.larpphone.local/os`), owns master SHM `Local\LarpPhoneStreamFB` (`LPS1` 3-slot triple buffer), watches `Local\LarpPhoneStatus` (`LPST`), handles 11-key input hijack, and serves **Dual Named Pipes** (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket / dynamic `127.0.0.1:0` UI HTTP). |
+| `larp-phone.exe manager [--config <path>]` | **Built-in Desktop Manager Window**: opens a dedicated WebView2 window on `http://manager.larpphone.local/` for App Store (`.lpa`), drag-and-drop install & desktop reordering, Profile settings, Music library, and App login windows — works both attached to a running OS host and standalone offline, **never launches external Chrome/Edge**. |
+| `larp-phone.exe webapp-host ...` | **Hidden WebApp Host** (spawned per running WebApp): hosts the app's VirtualHost (`http://<app_id>.larpphone.local/`), supervises optional managed local backend (`python`/`node`/`.exe`), injects frozen `window.larpPhoneApp` JS SDK bridged over `\\.\pipe\LarpPhoneCtrl`, and streams `512×1024` BGRA8 frames over `\\.\pipe\LarpPhoneFrame`. |
 | `larp-phone.exe app <install\|list\|remove\|profile>` | **CLI App Manager**: install `.lpa` packages (local file or HTTPS URL), list installed apps, remove apps, or inspect/edit Profiles. |
 
 ---
@@ -47,10 +47,10 @@ Included stdlib-only Python 3 verification scripts:
 # Static validator for app.json / app directory / .lpa archive
 python .agents/skills/larp-phone-app-adapter/scripts/validate_lpa.py path/to/app.lpa
 
-# Live zero-GTA6 E2E verifier (WebSocket bus + VirtualHost + LPS1 triple-buffer SHM + PNG dump)
+# Live zero-GTA6 E2E verifier (Dual Named Pipes: Ctrl NDJSON + LPH1/LPF1 + PNG dump)
 python .agents/skills/larp-phone-app-adapter/scripts/mock_phone_verifier.py `
   --manifest path/to/app.json `
-  --larp-phone .\target\release\larp-phone.exe `
+  --phone-exe .\target\release\larp-phone.exe `
   --dump-png preview.png
 ```
 

@@ -1,21 +1,17 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
-use larp_phone_protocol::{AppProfile, AppToPhoneMessage, PhoneToAppMessage};
+use larp_phone_protocol::AppProfile;
 use serde::Deserialize;
-use tokio::sync::mpsc;
 
 use crate::apps::{
     fetch_registry, install_lpa_bytes, install_lpa_from_path_or_url, list_profile_sets,
-    remove_installed_app, validate_profile_set,
+    remove_installed_app, save_apps_order, validate_profile_set,
 };
 use crate::config::PhoneConfig;
 use crate::phone::{PhoneCommand, PhoneShared};
@@ -23,18 +19,17 @@ use crate::phone::{PhoneCommand, PhoneShared};
 const OS_UI_HTML: &str = include_str!("os_ui.html");
 const MANAGER_UI_HTML: &str = include_str!("manager_ui.html");
 const MAX_LPA_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
-static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn build_router(shared: Arc<PhoneShared>) -> Router {
     Router::new()
         .route("/", get(manager_page))
         .route("/os", get(os_page))
-        .route("/ws", get(ws_upgrade))
         .route("/api/status", get(api_status))
         .route("/api/config", get(api_get_config).post(api_save_config))
         .route("/api/apps", get(api_list_apps))
         .route("/api/apps/{id}/icon", get(api_app_icon))
         .route("/api/apps/rescan", post(api_apps_rescan))
+        .route("/api/apps/reorder", post(api_apps_reorder))
         .route(
             "/api/apps/install-lpa",
             post(api_apps_install_lpa).layer(DefaultBodyLimit::max(MAX_LPA_UPLOAD_BYTES)),
@@ -129,6 +124,56 @@ async fn api_app_icon(
 async fn api_apps_rescan(State(shared): State<Arc<PhoneShared>>) -> impl IntoResponse {
     let _ = shared.cmd_tx.send(PhoneCommand::RescanApps);
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct ReorderAppsReq {
+    order: Vec<String>,
+}
+
+async fn api_apps_reorder(
+    State(shared): State<Arc<PhoneShared>>,
+    Json(req): Json<ReorderAppsReq>,
+) -> impl IntoResponse {
+    if req.order.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "排序列表不能为空" })),
+        );
+    }
+    let cfg = shared.snapshot_config();
+    let profiles_dir = cfg.resolve_profiles_dir(&shared.config_path);
+    let active_profile = cfg.effective_active_profile();
+    match save_apps_order(&profiles_dir, &active_profile, &req.order) {
+        Ok(updated) => {
+            // Immediately apply the new sort order to the cached list so the next GET /api/apps never flickers
+            {
+                let mut apps = shared.resolved_apps.lock().unwrap_or_else(|e| e.into_inner());
+                let pos_map: std::collections::HashMap<&str, i32> = req
+                    .order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (id.as_str(), ((i as i32) + 1) * 10))
+                    .collect();
+                for app in apps.iter_mut() {
+                    if let Some(&ord) = pos_map.get(app.id.as_str()) {
+                        app.sort_order = ord;
+                        app.profile.sort_order = ord;
+                    }
+                }
+                apps.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.id.cmp(&b.id)));
+            }
+            let _ = shared.cmd_tx.send(PhoneCommand::AppsReordered);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "updated": updated })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
 }
 
 async fn api_apps_install_lpa(
@@ -373,90 +418,4 @@ async fn api_phone_launch(
 ) -> impl IntoResponse {
     let _ = shared.cmd_tx.send(PhoneCommand::WebLaunchApp(id));
     Json(serde_json::json!({ "ok": true }))
-}
-
-async fn ws_upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<PhoneShared>>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_app_socket(socket, shared))
-}
-
-async fn handle_app_socket(socket: WebSocket, shared: Arc<PhoneShared>) {
-    let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
-    let (mut ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<PhoneToAppMessage>();
-
-    let writer_task = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
-            if let Ok(text) = serde_json::to_string(&msg) {
-                if ws_tx.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-            }
-        }
-    });
-
-    let mut registered_id: Option<String> = None;
-
-    while let Some(Ok(frame)) = ws_rx.next().await {
-        match frame {
-            Message::Text(text) => {
-                let Ok(parsed) = serde_json::from_str::<AppToPhoneMessage>(&text) else {
-                    tracing::warn!("invalid WS app message: {}", text);
-                    continue;
-                };
-                match parsed {
-                    AppToPhoneMessage::Hello {
-                        app_id,
-                        name,
-                        subtitle,
-                        accent,
-                        disable_hold_exit,
-                        background_audio,
-                        key_release,
-                        capabilities,
-                        ..
-                    } => {
-                        let clean_id = app_id.trim().to_string();
-                        if clean_id.is_empty() {
-                            continue;
-                        }
-                        let mut caps = capabilities.unwrap_or_default();
-                        if let Some(v) = disable_hold_exit {
-                            caps.disable_hold_exit |= v;
-                        }
-                        if let Some(v) = background_audio {
-                            caps.background_audio |= v;
-                        }
-                        if let Some(v) = key_release {
-                            caps.key_release |= v;
-                        }
-                        registered_id = Some(clean_id.clone());
-                        let _ = shared.cmd_tx.send(PhoneCommand::AppConnected {
-                            app_id: clean_id,
-                            conn_id,
-                            name,
-                            subtitle,
-                            accent,
-                            capabilities: caps,
-                            tx: out_tx.clone(),
-                        });
-                    }
-                    other => {
-                        if let Some(ref app_id) = registered_id {
-                            let _ = shared.cmd_tx.send(PhoneCommand::AppMessage {
-                                app_id: app_id.clone(),
-                                msg: other,
-                            });
-                        }
-                    }
-                }
-            }
-            Message::Close(_) => break,
-            _ => {}
-        }
-    }
-
-    writer_task.abort();
-    if let Some(app_id) = registered_id {
-        let _ = shared.cmd_tx.send(PhoneCommand::AppDisconnected { app_id, conn_id });
-    }
 }

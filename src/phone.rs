@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use larp_phone_protocol::shm::StatusReader;
 use larp_phone_protocol::{
-    AppCapabilities, AppProfile, AppRuntime, AppToPhoneMessage, AudioFocusAction, DEFAULT_HEIGHT,
-    DEFAULT_STATUS_SHM, DEFAULT_WIDTH, FLAG_HIJACK_INPUT, FLAG_HUB_READY, LifecycleState,
-    LogicalKey, PHONE_PROTOCOL_VERSION, PhoneToAppMessage,
+    AppCapabilities, AppProfile, AppRuntime, AppToPhoneMessage, AudioFocusAction,
+    DEFAULT_CTRL_PIPE, DEFAULT_HEIGHT, DEFAULT_STATUS_SHM, DEFAULT_WIDTH, FLAG_HIJACK_INPUT,
+    FLAG_HUB_READY, LifecycleState, LogicalKey, PHONE_PROTOCOL_VERSION, PhoneToAppMessage,
 };
 use larp_webview::OsWebViewHandle;
 use serde::Serialize;
@@ -24,6 +24,8 @@ use crate::input::{InputAction, InputMode, InputPoller, KeyPhase};
 use crate::music::{MusicEngine, MusicSnapshot};
 
 pub const HOME_GRID_COLS: usize = 3;
+pub const HOME_GRID_ROWS: usize = 4;
+pub const HOME_PAGE_SIZE: usize = HOME_GRID_COLS * HOME_GRID_ROWS;
 const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 const EXIT_GRACE_DURATION: Duration = Duration::from_millis(220);
 const WORKSPACE_SCAN_INTERVAL: Duration = Duration::from_millis(1500);
@@ -226,6 +228,8 @@ pub struct PhoneStatusSnapshot {
     pub active_profile: String,
     pub profile_sets: Vec<String>,
     pub server_port: u16,
+    pub ctrl_pipe: String,
+    pub frame_pipe: String,
     pub connected_apps: Vec<String>,
     pub music: MusicSnapshot,
 }
@@ -255,6 +259,7 @@ pub enum PhoneCommand {
     },
     SwitchProfileSet(String),
     RescanApps,
+    AppsReordered,
     WebForceEnterPhone,
     WebForceExitToNative,
     WebForceExitApp,
@@ -299,6 +304,7 @@ impl PhoneShared {
 
 pub struct PhoneRuntimeOptions {
     pub status_shm: String,
+    pub ctrl_pipe: String,
     pub always_open: bool,
     pub watch_pid: Option<u32>,
 }
@@ -307,6 +313,7 @@ impl Default for PhoneRuntimeOptions {
     fn default() -> Self {
         Self {
             status_shm: DEFAULT_STATUS_SHM.into(),
+            ctrl_pipe: DEFAULT_CTRL_PIPE.into(),
             always_open: false,
             watch_pid: None,
         }
@@ -380,6 +387,7 @@ pub fn run_phone_loop(
         &unread_badges,
         &mut spawned,
         &mut last_pushed_settings,
+        &opts.ctrl_pipe,
         frame_coord.pipe_name(),
         true,
     );
@@ -418,6 +426,7 @@ pub fn run_phone_loop(
                     &unread_badges,
                     &mut spawned,
                     &mut last_pushed_settings,
+                    &opts.ctrl_pipe,
                     frame_coord.pipe_name(),
                     true,
                 );
@@ -425,7 +434,7 @@ pub fn run_phone_loop(
             }
         }
 
-        // 1. Drain async commands from WebSocket & HTTP server
+        // 1. Drain async commands from CtrlPipeServer & internal HTTP server
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 PhoneCommand::Shutdown => {
@@ -450,6 +459,7 @@ pub fn run_phone_loop(
                         &unread_badges,
                         &mut spawned,
                         &mut last_pushed_settings,
+                        &opts.ctrl_pipe,
                         frame_coord.pipe_name(),
                         true,
                     );
@@ -467,6 +477,7 @@ pub fn run_phone_loop(
                             &unread_badges,
                             &mut spawned,
                             &mut last_pushed_settings,
+                            &opts.ctrl_pipe,
                             frame_coord.pipe_name(),
                             true,
                         );
@@ -488,6 +499,7 @@ pub fn run_phone_loop(
                             &unread_badges,
                             &mut spawned,
                             &mut last_pushed_settings,
+                            &opts.ctrl_pipe,
                             frame_coord.pipe_name(),
                             true,
                         );
@@ -502,6 +514,7 @@ pub fn run_phone_loop(
                         &unread_badges,
                         &mut spawned,
                         &mut last_pushed_settings,
+                        &opts.ctrl_pipe,
                         frame_coord.pipe_name(),
                         true,
                     );
@@ -513,6 +526,25 @@ pub fn run_phone_loop(
                     );
                     sync_active_input_caps(&active_app_id, &resolved_cache, &mut poller);
                     show_toast(&mut toast, format!("已刷新应用列表 ({} 个)", resolved_cache.len()), 1300);
+                }
+                PhoneCommand::AppsReordered => {
+                    resolved_cache = refresh_resolved_and_sync(
+                        &shared,
+                        &live_apps,
+                        &unread_badges,
+                        &mut spawned,
+                        &mut last_pushed_settings,
+                        &opts.ctrl_pipe,
+                        frame_coord.pipe_name(),
+                        false,
+                    );
+                    let cfg = shared.snapshot_config();
+                    last_workspace_fp = compute_workspace_fingerprint(
+                        &cfg.resolve_apps_dir(&shared.config_path),
+                        &cfg.resolve_profiles_dir(&shared.config_path),
+                        &cfg.effective_active_profile(),
+                    );
+                    show_toast(&mut toast, "桌面应用排序已更新".into(), 1300);
                 }
                 PhoneCommand::AppConnected {
                     app_id,
@@ -542,6 +574,7 @@ pub fn run_phone_loop(
                         &unread_badges,
                         &mut spawned,
                         &mut last_pushed_settings,
+                        &opts.ctrl_pipe,
                         frame_coord.pipe_name(),
                         false,
                     );
@@ -631,6 +664,7 @@ pub fn run_phone_loop(
                             &unread_badges,
                             &mut spawned,
                             &mut last_pushed_settings,
+                            &opts.ctrl_pipe,
                             frame_coord.pipe_name(),
                             false,
                         );
@@ -650,6 +684,7 @@ pub fn run_phone_loop(
                         &unread_badges,
                         &mut spawned,
                         &mut last_pushed_settings,
+                        &opts.ctrl_pipe,
                         frame_coord.pipe_name(),
                         false,
                     );
@@ -706,11 +741,10 @@ pub fn run_phone_loop(
                         .find(|a| a.id == app_id && a.enabled)
                         .cloned()
                     {
-                        let cfg = shared.snapshot_config();
                         unread_badges.remove(&entry.id);
                         launch_app(
                             &entry,
-                            cfg.server.port,
+                            &opts.ctrl_pipe,
                             &mut state,
                             &mut active_app_id,
                             &frame_coord,
@@ -724,6 +758,7 @@ pub fn run_phone_loop(
                             &unread_badges,
                             &mut spawned,
                             &mut last_pushed_settings,
+                            &opts.ctrl_pipe,
                             frame_coord.pipe_name(),
                             false,
                         );
@@ -731,7 +766,7 @@ pub fn run_phone_loop(
                 }
                 PhoneCommand::WebOpenLogin(app_id) => {
                     if let Some(entry) = resolved_cache.iter().find(|a| a.id == app_id).cloned() {
-                        spawn_app_login_window(&entry, &spawned);
+                        spawn_app_login_window(&entry, &opts.ctrl_pipe, &spawned);
                         show_toast(&mut toast, format!("已打开 {} 登录/设置窗口", entry.name), 1600);
                     }
                 }
@@ -871,13 +906,12 @@ pub fn run_phone_loop(
                         if phase == KeyPhase::Release {
                             continue;
                         }
-                        let cfg = shared.snapshot_config();
                         let tiles = build_home_tiles(&resolved_cache);
                         match view {
                             HomeView::Desktop => {
                                 let launched_id = handle_desktop_key(
                                     key,
-                                    &cfg,
+                                    &opts.ctrl_pipe,
                                     &resolved_cache,
                                     &tiles,
                                     &mut home_focus,
@@ -899,6 +933,7 @@ pub fn run_phone_loop(
                                             &unread_badges,
                                             &mut spawned,
                                             &mut last_pushed_settings,
+                                            &opts.ctrl_pipe,
                                             frame_coord.pipe_name(),
                                             false,
                                         );
@@ -948,6 +983,8 @@ pub fn run_phone_loop(
                     if !tiles.is_empty() && home_focus >= tiles.len() {
                         home_focus = tiles.len() - 1;
                     }
+                    let total_pages = tiles.len().div_ceil(HOME_PAGE_SIZE).max(1);
+                    let page = home_focus / HOME_PAGE_SIZE;
                     let cfg = shared.snapshot_config();
                     let ui_payload = serde_json::json!({
                         "screen": match view {
@@ -958,6 +995,9 @@ pub fn run_phone_loop(
                         "active_profile": cfg.effective_active_profile(),
                         "tiles": tiles,
                         "focus": home_focus,
+                        "page": page,
+                        "total_pages": total_pages,
+                        "page_size": HOME_PAGE_SIZE,
                         "music": shared.music.snapshot(),
                         "toast": toast_text,
                         "hold_progress": serde_json::Value::Null,
@@ -1086,12 +1126,14 @@ pub fn run_phone_loop(
     frame_coord.publish_idle(0);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn refresh_resolved_and_sync(
     shared: &PhoneShared,
     live_apps: &HashMap<String, LiveApp>,
     badges: &HashMap<String, u32>,
     spawned: &mut AppProcessManager,
     last_pushed_settings: &mut HashMap<String, (String, serde_json::Value)>,
+    ctrl_pipe: &str,
     frame_pipe: &str,
     allow_autostart: bool,
 ) -> Vec<ResolvedApp> {
@@ -1122,7 +1164,7 @@ fn refresh_resolved_and_sync(
             && !live_apps.contains_key(&ra.id)
             && !spawned.contains_key(&ra.id)
         {
-            spawn_app_process(ra, cfg.server.port, frame_pipe, spawned);
+            spawn_app_process(ra, ctrl_pipe, frame_pipe, spawned);
         }
     }
     resolved
@@ -1245,7 +1287,7 @@ fn exit_active_app_to_home(
 #[allow(clippy::too_many_arguments)]
 fn launch_app(
     entry: &ResolvedApp,
-    server_port: u16,
+    ctrl_pipe: &str,
     state: &mut PhoneState,
     active_app_id: &mut Option<String>,
     frame_coord: &FramePipeCoordinator,
@@ -1266,13 +1308,13 @@ fn launch_app(
         return;
     }
     if !entry.launch_cmd.trim().is_empty() && !spawned.contains_key(&entry.id) {
-        spawn_app_process(entry, server_port, frame_coord.pipe_name(), spawned);
+        spawn_app_process(entry, ctrl_pipe, frame_coord.pipe_name(), spawned);
     }
 }
 
 fn spawn_app_process(
     entry: &ResolvedApp,
-    server_port: u16,
+    ctrl_pipe: &str,
     frame_pipe: &str,
     spawned: &mut AppProcessManager,
 ) {
@@ -1280,7 +1322,6 @@ fn spawn_app_process(
     if raw_cmd.is_empty() {
         return;
     }
-    let ws_url = format!("ws://127.0.0.1:{}/ws", server_port);
 
     let mut cmd = if !entry.launch_args.is_empty() || Path::new(raw_cmd).is_file() {
         let mut c = Command::new(raw_cmd);
@@ -1296,7 +1337,7 @@ fn spawn_app_process(
         cmd.current_dir(entry.launch_cwd.trim());
     }
 
-    cmd.env("LARP_PHONE_WS", &ws_url)
+    cmd.env("LARP_PHONE_CTRL_PIPE", ctrl_pipe)
         .env("LARP_PHONE_FRAME_PIPE", frame_pipe)
         .env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
@@ -1318,7 +1359,7 @@ fn spawn_app_process(
     }
 }
 
-fn spawn_app_login_window(entry: &ResolvedApp, spawned: &AppProcessManager) {
+pub fn spawn_app_login_window_standalone(entry: &ResolvedApp, ctrl_pipe: &str) {
     let raw_cmd = entry.launch_cmd.trim();
     if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
         return;
@@ -1328,7 +1369,26 @@ fn spawn_app_login_window(entry: &ResolvedApp, spawned: &AppProcessManager) {
     if !entry.launch_cwd.trim().is_empty() && Path::new(entry.launch_cwd.trim()).is_dir() {
         cmd.current_dir(entry.launch_cwd.trim());
     }
-    cmd.env("LARP_PHONE_APP_ID", &entry.id)
+    cmd.env("LARP_PHONE_CTRL_PIPE", ctrl_pipe)
+        .env("LARP_PHONE_APP_ID", &entry.id)
+        .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
+        .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
+    inject_app_runtime_env(&mut cmd, entry);
+    let _ = cmd.spawn();
+}
+
+fn spawn_app_login_window(entry: &ResolvedApp, ctrl_pipe: &str, spawned: &AppProcessManager) {
+    let raw_cmd = entry.launch_cmd.trim();
+    if raw_cmd.is_empty() || entry.launch_login_args.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new(raw_cmd);
+    cmd.args(&entry.launch_login_args);
+    if !entry.launch_cwd.trim().is_empty() && Path::new(entry.launch_cwd.trim()).is_dir() {
+        cmd.current_dir(entry.launch_cwd.trim());
+    }
+    cmd.env("LARP_PHONE_CTRL_PIPE", ctrl_pipe)
+        .env("LARP_PHONE_APP_ID", &entry.id)
         .env("LARP_PHONE_WIDTH", DEFAULT_WIDTH.to_string())
         .env("LARP_PHONE_HEIGHT", DEFAULT_HEIGHT.to_string());
     inject_app_runtime_env(&mut cmd, entry);
@@ -1365,7 +1425,7 @@ fn inject_app_runtime_env(cmd: &mut Command, entry: &ResolvedApp) {
 #[allow(clippy::too_many_arguments)]
 fn handle_desktop_key(
     key: LogicalKey,
-    cfg: &PhoneConfig,
+    ctrl_pipe: &str,
     resolved: &[ResolvedApp],
     tiles: &[OsTileDto],
     focus: &mut usize,
@@ -1381,7 +1441,12 @@ fn handle_desktop_key(
 ) -> Option<String> {
     let n = tiles.len();
     match key {
-        LogicalKey::Left | LogicalKey::Right | LogicalKey::Up | LogicalKey::Down => {
+        LogicalKey::Left
+        | LogicalKey::Right
+        | LogicalKey::Up
+        | LogicalKey::Down
+        | LogicalKey::Lb
+        | LogicalKey::Rb => {
             *focus = step_home_focus(*focus, n, key);
         }
         LogicalKey::Confirm => {
@@ -1391,7 +1456,7 @@ fn handle_desktop_key(
                 } else if let Some(entry) = resolved.iter().find(|a| a.id == tile.id && a.enabled) {
                     launch_app(
                         entry,
-                        cfg.server.port,
+                        ctrl_pipe,
                         state,
                         active_app_id,
                         frame_coord,
@@ -1419,7 +1484,6 @@ fn handle_desktop_key(
         }
         LogicalKey::Fn1 => music.toggle(),
         LogicalKey::Fn2 => music.next(),
-        LogicalKey::Lb | LogicalKey::Rb => {}
     }
     None
 }
@@ -1480,26 +1544,99 @@ fn build_home_tiles(resolved: &[ResolvedApp]) -> Vec<OsTileDto> {
     tiles
 }
 
+/// 3-column x 4-row multi-page Home grid navigation:
+/// - `Right` at right edge (`col == 2`) or last tile of page flips to next page same row col 0 (clamped) when `total_pages > 1`.
+/// - `Left` at left edge (`col == 0`) flips to previous page same row col 2 (clamped) when `total_pages > 1`.
+/// - `LB` / `RB` switch previous / next page directly preserving `(row, col)` (clamped).
+/// - `Up` / `Down` navigate vertically within the current page with wrap-around.
 pub fn step_home_focus(focus: usize, n: usize, key: LogicalKey) -> usize {
     if n == 0 {
         return 0;
     }
+    let focus = focus.min(n - 1);
+    let total_pages = n.div_ceil(HOME_PAGE_SIZE);
+    let page = focus / HOME_PAGE_SIZE;
+    let page_start = page * HOME_PAGE_SIZE;
+    let page_len = (n - page_start).min(HOME_PAGE_SIZE);
+    let local = focus - page_start;
+    let row = local / HOME_GRID_COLS;
+    let col = local % HOME_GRID_COLS;
+
     match key {
-        LogicalKey::Left => (focus + n - 1) % n,
-        LogicalKey::Right => (focus + 1) % n,
-        LogicalKey::Up => {
-            if n > HOME_GRID_COLS {
-                (focus + n - HOME_GRID_COLS) % n
+        LogicalKey::Right => {
+            if col + 1 < HOME_GRID_COLS && local + 1 < page_len {
+                focus + 1
+            } else if total_pages > 1 {
+                let next_page = (page + 1) % total_pages;
+                let next_start = next_page * HOME_PAGE_SIZE;
+                let next_len = (n - next_start).min(HOME_PAGE_SIZE);
+                let target_local = (row * HOME_GRID_COLS).min(next_len - 1);
+                next_start + target_local
+            } else {
+                (focus + 1) % n
+            }
+        }
+        LogicalKey::Left => {
+            if col > 0 {
+                focus - 1
+            } else if total_pages > 1 {
+                let prev_page = (page + total_pages - 1) % total_pages;
+                let prev_start = prev_page * HOME_PAGE_SIZE;
+                let prev_len = (n - prev_start).min(HOME_PAGE_SIZE);
+                let target_local = (row * HOME_GRID_COLS + (HOME_GRID_COLS - 1)).min(prev_len - 1);
+                prev_start + target_local
             } else {
                 (focus + n - 1) % n
             }
         }
         LogicalKey::Down => {
-            if n > HOME_GRID_COLS {
-                (focus + HOME_GRID_COLS) % n
+            if local + HOME_GRID_COLS < page_len {
+                page_start + local + HOME_GRID_COLS
+            } else if row == 0 && page_len > HOME_GRID_COLS {
+                page_start + page_len - 1
+            } else if page_len > HOME_GRID_COLS {
+                page_start + col
             } else {
-                (focus + 1) % n
+                page_start + (local + 1) % page_len
             }
+        }
+        LogicalKey::Up => {
+            if local >= HOME_GRID_COLS {
+                page_start + local - HOME_GRID_COLS
+            } else if page_len > HOME_GRID_COLS {
+                let mut bottom = local;
+                for r in 1..HOME_GRID_ROWS {
+                    let cand = r * HOME_GRID_COLS + col;
+                    if cand < page_len {
+                        bottom = cand;
+                    }
+                }
+                if bottom == local {
+                    page_start + page_len - 1
+                } else {
+                    page_start + bottom
+                }
+            } else {
+                page_start + (local + page_len - 1) % page_len
+            }
+        }
+        LogicalKey::Rb => {
+            if total_pages <= 1 {
+                return focus;
+            }
+            let next_page = (page + 1) % total_pages;
+            let next_start = next_page * HOME_PAGE_SIZE;
+            let next_len = (n - next_start).min(HOME_PAGE_SIZE);
+            next_start + local.min(next_len - 1)
+        }
+        LogicalKey::Lb => {
+            if total_pages <= 1 {
+                return focus;
+            }
+            let prev_page = (page + total_pages - 1) % total_pages;
+            let prev_start = prev_page * HOME_PAGE_SIZE;
+            let prev_len = (n - prev_start).min(HOME_PAGE_SIZE);
+            prev_start + local.min(prev_len - 1)
         }
         _ => focus,
     }
@@ -1540,13 +1677,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn home_grid_navigation_uses_three_columns() {
+    fn home_grid_navigation_uses_three_by_four_multipage() {
         assert_eq!(HOME_GRID_COLS, 3);
+        assert_eq!(HOME_GRID_ROWS, 4);
+        assert_eq!(HOME_PAGE_SIZE, 12);
+
+        // Single page (6 tiles: 2 rows x 3 cols)
         assert_eq!(step_home_focus(0, 6, LogicalKey::Right), 1);
         assert_eq!(step_home_focus(0, 6, LogicalKey::Down), 3);
         assert_eq!(step_home_focus(4, 6, LogicalKey::Up), 1);
         assert_eq!(step_home_focus(0, 6, LogicalKey::Up), 3);
         assert_eq!(step_home_focus(0, 3, LogicalKey::Down), 1);
+        assert_eq!(step_home_focus(2, 6, LogicalKey::Rb), 2);
+        assert_eq!(step_home_focus(2, 6, LogicalKey::Lb), 2);
+
+        // Multi-page (15 tiles: Page 0 = [0..11], Page 1 = [12, 13, 14])
+        assert_eq!(step_home_focus(2, 15, LogicalKey::Right), 12); // col 2 row 0 -> next page col 0 row 0
+        assert_eq!(step_home_focus(5, 15, LogicalKey::Right), 14); // col 2 row 1 -> clamped to last tile on page 1
+        assert_eq!(step_home_focus(12, 15, LogicalKey::Left), 2);  // col 0 row 0 -> prev page col 2 row 0
+        assert_eq!(step_home_focus(14, 15, LogicalKey::Right), 0); // last page right edge wraps to page 0 row 0 col 0
+        assert_eq!(step_home_focus(1, 15, LogicalKey::Rb), 13);    // RB preserves (row=0, col=1)
+        assert_eq!(step_home_focus(4, 15, LogicalKey::Rb), 14);    // RB clamps to page 1 len
+        assert_eq!(step_home_focus(13, 15, LogicalKey::Lb), 1);    // LB preserves (row=0, col=1)
+        assert_eq!(step_home_focus(0, 15, LogicalKey::Lb), 12);    // LB wraps from page 0 to last page
+        assert_eq!(step_home_focus(1, 15, LogicalKey::Up), 10);    // Up wraps inside page 0 col 1
+        assert_eq!(step_home_focus(10, 15, LogicalKey::Down), 1);  // Down wraps inside page 0 col 1
     }
 
     #[cfg(windows)]

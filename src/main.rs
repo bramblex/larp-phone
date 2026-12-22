@@ -1,5 +1,6 @@
 mod apps;
 mod config;
+mod ctrl_pipe;
 mod frame_pipe;
 mod input;
 mod music;
@@ -15,10 +16,13 @@ use std::time::{Duration, Instant};
 
 use larp_phone_protocol::shm::ShmWriter;
 use larp_phone_protocol::{
-    DEFAULT_FRAME_PIPE, DEFAULT_HEIGHT, DEFAULT_STATUS_SHM, DEFAULT_STREAM_SHM, DEFAULT_WIDTH,
+    DEFAULT_CTRL_PIPE, DEFAULT_FRAME_PIPE, DEFAULT_HEIGHT, DEFAULT_STATUS_SHM, DEFAULT_STREAM_SHM,
+    DEFAULT_WIDTH,
 };
-use larp_webview::{OsWebViewHandle, WebAppHostArgs, run_manager_window, run_os_webview_host, run_webapp_host};
-use tokio::sync::mpsc;
+use larp_webview::{
+    OsWebViewHandle, WebAppHostArgs, run_manager_window, run_os_webview_host, run_webapp_host,
+};
+use tokio::sync::{mpsc, watch};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 
@@ -26,14 +30,17 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 
 use crate::apps::{
     install_lpa_from_path_or_url, list_profile_sets, remove_installed_app, resolve_all_apps,
-    validate_profile_set,
+    save_app_profile, validate_profile_set,
 };
-use crate::config::{PhoneConfig, resolve_config_path};
+use crate::config::{
+    PhoneConfig, RuntimeInfo, probe_live_http_port, read_live_runtime_info, resolve_config_path,
+};
+use crate::ctrl_pipe::{bind_first_ctrl_pipe, run_ctrl_pipe_server};
 use crate::frame_pipe::{FramePipeCoordinator, run_frame_pipe_server};
 use crate::music::MusicEngine;
 use crate::phone::{
     HomeView, PhoneCommand, PhoneRuntimeOptions, PhoneShared, PhoneState, PhoneStatusSnapshot,
-    run_phone_loop,
+    run_phone_loop, spawn_app_login_window_standalone,
 };
 
 struct CliArgs {
@@ -44,6 +51,7 @@ struct CliArgs {
     open_ui: bool,
     stream_shm: String,
     status_shm: String,
+    ctrl_pipe: String,
     frame_pipe: String,
 }
 
@@ -56,6 +64,7 @@ fn parse_args(args: &[String]) -> CliArgs {
         open_ui: false,
         stream_shm: DEFAULT_STREAM_SHM.into(),
         status_shm: DEFAULT_STATUS_SHM.into(),
+        ctrl_pipe: DEFAULT_CTRL_PIPE.into(),
         frame_pipe: DEFAULT_FRAME_PIPE.into(),
     };
     let mut i = 0;
@@ -81,6 +90,10 @@ fn parse_args(args: &[String]) -> CliArgs {
                 out.status_shm = args[i + 1].clone();
                 i += 2;
             }
+            "--ctrl-pipe" if i + 1 < args.len() => {
+                out.ctrl_pipe = args[i + 1].clone();
+                i += 2;
+            }
             "--frame-pipe" if i + 1 < args.len() => {
                 out.frame_pipe = args[i + 1].clone();
                 i += 2;
@@ -97,6 +110,13 @@ fn parse_args(args: &[String]) -> CliArgs {
         }
     }
     out
+}
+
+struct RuntimeInfoGuard(PathBuf);
+impl Drop for RuntimeInfoGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn run_webapp_host_cli(args: &[String]) -> i32 {
@@ -149,9 +169,151 @@ fn run_manager_cli(args: &[String]) -> i32 {
     }
     let config_path = resolve_config_path(config_arg);
     let cfg = PhoneConfig::load_or_default(&config_path);
-    let port = port_override.unwrap_or(cfg.server.port);
     let webview_dir = cfg.resolve_manager_webview_dir(&config_path);
-    run_manager_window(port, webview_dir)
+
+    if let Some(p) = port_override.filter(|&p| p > 0) {
+        return run_manager_window(p, webview_dir);
+    }
+
+    let runtime_path = cfg.resolve_runtime_info_path(&config_path);
+    if let Some(rt) = read_live_runtime_info(&runtime_path) {
+        tracing::info!(
+            "attaching LarpPhone Manager to running OS instance (pid={}, http_port={})",
+            rt.pid,
+            rt.http_port
+        );
+        return run_manager_window(rt.http_port, webview_dir);
+    }
+    if cfg.server.port > 0 && probe_live_http_port(cfg.server.port) {
+        return run_manager_window(cfg.server.port, webview_dir);
+    }
+
+    // Standalone Manager mode (game / LarpPhone OS not running): host an embedded ephemeral HTTP API on 127.0.0.1:0
+    let std_listener = match std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            l
+        }
+        Err(err) => {
+            tracing::error!("standalone manager failed to bind ephemeral loopback port: {}", err);
+            return 1;
+        }
+    };
+    let port = std_listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let active_profile = cfg.effective_active_profile();
+    let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&config_path), &active_profile);
+    let initial_apps = resolve_all_apps(&cfg, &config_path, &HashMap::new(), &HashMap::new());
+    let cache_dir = config_path.parent().map(|p| p.to_path_buf());
+    let music = MusicEngine::start(&cfg.music, cache_dir);
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<PhoneCommand>();
+    let init_status = PhoneStatusSnapshot {
+        state: PhoneState::Closed,
+        view: HomeView::Desktop,
+        active_app_id: None,
+        active_profile,
+        profile_sets,
+        server_port: port,
+        ctrl_pipe: DEFAULT_CTRL_PIPE.into(),
+        frame_pipe: DEFAULT_FRAME_PIPE.into(),
+        connected_apps: Vec::new(),
+        music: music.snapshot(),
+    };
+    let shared = Arc::new(PhoneShared {
+        config_path: config_path.clone(),
+        config: Mutex::new(cfg),
+        resolved_apps: Mutex::new(initial_apps),
+        status: Mutex::new(init_status),
+        music,
+        cmd_tx: cmd_tx.clone(),
+    });
+
+    let shared_srv = Arc::clone(&shared);
+    let (shut_tx, mut shut_rx) = watch::channel(false);
+    let srv_thread = std::thread::Builder::new()
+        .name("larp-manager-http".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build standalone manager tokio runtime");
+            rt.block_on(async move {
+                let shared_cmd = Arc::clone(&shared_srv);
+                tokio::spawn(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            PhoneCommand::Shutdown => break,
+                            PhoneCommand::UpdateConfig(mut new_cfg) => {
+                                if new_cfg.active_profile.trim().is_empty() {
+                                    new_cfg.active_profile = "default".into();
+                                }
+                                shared_cmd.music.reload_config(&new_cfg.music);
+                                let _ = new_cfg.save(&shared_cmd.config_path);
+                                *shared_cmd.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
+                                refresh_standalone_apps(&shared_cmd);
+                            }
+                            PhoneCommand::UpdateAppProfile { app_id, profile } => {
+                                let c = shared_cmd.snapshot_config();
+                                let pdir = c.resolve_profiles_dir(&shared_cmd.config_path);
+                                let aset = c.effective_active_profile();
+                                let _ = save_app_profile(&pdir, &aset, &app_id, &profile);
+                                refresh_standalone_apps(&shared_cmd);
+                            }
+                            PhoneCommand::SwitchProfileSet(new_set) => {
+                                if let Ok(clean) = validate_profile_set(&new_set) {
+                                    let mut c = shared_cmd.snapshot_config();
+                                    let pdir = c.resolve_profiles_dir(&shared_cmd.config_path);
+                                    let _ = std::fs::create_dir_all(pdir.join(&clean));
+                                    c.active_profile = clean;
+                                    let _ = c.save(&shared_cmd.config_path);
+                                    *shared_cmd.config.lock().unwrap_or_else(|e| e.into_inner()) = c;
+                                    refresh_standalone_apps(&shared_cmd);
+                                }
+                            }
+                            PhoneCommand::RescanApps | PhoneCommand::AppsReordered => {
+                                refresh_standalone_apps(&shared_cmd);
+                            }
+                            PhoneCommand::WebOpenLogin(app_id) => {
+                                let apps = shared_cmd.snapshot_resolved_apps();
+                                if let Some(entry) = apps.iter().find(|a| a.id == app_id) {
+                                    spawn_app_login_window_standalone(entry, DEFAULT_CTRL_PIPE);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let listener = tokio::net::TcpListener::from_std(std_listener)
+                    .expect("convert standalone manager tcp listener");
+                let router = server::build_router(shared_srv);
+                let _ = axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = shut_rx.changed().await;
+                    })
+                    .await;
+            });
+        })
+        .ok();
+
+    tracing::info!("LarpPhone Manager started in standalone mode (http://manager.larpphone.local/ -> 127.0.0.1:{})", port);
+    let code = run_manager_window(port, webview_dir);
+    let _ = cmd_tx.send(PhoneCommand::Shutdown);
+    let _ = shut_tx.send(true);
+    if let Some(handle) = srv_thread {
+        let _ = handle.join();
+    }
+    code
+}
+
+fn refresh_standalone_apps(shared: &PhoneShared) {
+    let cfg = shared.snapshot_config();
+    let active_profile = cfg.effective_active_profile();
+    let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&shared.config_path), &active_profile);
+    let apps = resolve_all_apps(&cfg, &shared.config_path, &HashMap::new(), &HashMap::new());
+    *shared.resolved_apps.lock().unwrap_or_else(|e| e.into_inner()) = apps;
+    let mut st = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+    st.active_profile = active_profile;
+    st.profile_sets = profile_sets;
 }
 
 fn run_app_cli(args: &[String]) -> i32 {
@@ -347,28 +509,24 @@ fn main() {
     if let Some(p) = cli.port {
         cfg.server.port = p;
     }
-    let port = cfg.server.port;
+    let runtime_info_path = cfg.resolve_runtime_info_path(&config_path);
     let os_webview_dir = cfg.resolve_os_webview_dir(&config_path);
     let active_profile = cfg.effective_active_profile();
     let profile_sets = list_profile_sets(&cfg.resolve_profiles_dir(&config_path), &active_profile);
     let initial_apps = resolve_all_apps(&cfg, &config_path, &HashMap::new(), &HashMap::new());
 
-    // Bind TCP listener synchronously first to check single-instance / port availability
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let std_listener = match std::net::TcpListener::bind(addr) {
-        Ok(l) => {
-            let _ = l.set_nonblocking(true);
-            l
-        }
-        Err(err) => {
-            tracing::warn!("port {} already in use ({}); opening LarpPhone Manager window", port, err);
-            if cli.open_ui {
-                let code = run_manager_window(port, cfg.resolve_manager_webview_dir(&config_path));
-                std::process::exit(code);
-            }
-            return;
-        }
-    };
+    // Single-instance guard via the exclusive first instance of the control Named Pipe.
+    // Bind inside a small pre-check or bind directly on the Tokio runtime; here we bind TCP
+    // dynamically (`127.0.0.1:0` by default) and let Tokio own the `NamedPipeServer` handle.
+    let desired_port = cfg.server.port;
+    let std_listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], desired_port)))
+        .or_else(|_| std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))))
+        .expect("bind internal loopback http listener");
+    let _ = std_listener.set_nonblocking(true);
+    let port = std_listener.local_addr().expect("local_addr").port();
+
+    // Verify no other LarpPhone OS instance already owns the control pipe
+    let (pipe_check_tx, pipe_check_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
     let cache_dir = config_path.parent().map(|p| p.to_path_buf());
     let music = MusicEngine::start(&cfg.music, cache_dir);
@@ -384,13 +542,15 @@ fn main() {
         active_profile,
         profile_sets,
         server_port: port,
+        ctrl_pipe: cli.ctrl_pipe.clone(),
+        frame_pipe: cli.frame_pipe.clone(),
         connected_apps: Vec::new(),
         music: music.snapshot(),
     };
 
     let shared = Arc::new(PhoneShared {
         config_path: config_path.clone(),
-        config: Mutex::new(cfg),
+        config: Mutex::new(cfg.clone()),
         resolved_apps: Mutex::new(initial_apps),
         status: Mutex::new(init_status),
         music,
@@ -406,10 +566,12 @@ fn main() {
         }
     };
     let frame_coord = FramePipeCoordinator::new(cli.frame_pipe.clone(), master_writer, start_instant);
+    let (shut_tx, shut_rx) = watch::channel(false);
 
-    // Background Tokio runtime: Axum internal HTTP/WS bus + FramePipeServer + Ctrl+C signal
+    // Background Tokio runtime: CtrlPipeServer + FramePipeServer + Axum internal UI HTTP + Ctrl+C signal
     let shared_srv = Arc::clone(&shared);
     let coord_srv = Arc::clone(&frame_coord);
+    let ctrl_pipe_srv = cli.ctrl_pipe.clone();
     let tx_sig = cmd_tx.clone();
     std::thread::Builder::new()
         .name("larp-phone-tokio".into())
@@ -419,23 +581,77 @@ fn main() {
                 .build()
                 .expect("build tokio runtime");
             rt.block_on(async move {
+                let first_ctrl = match bind_first_ctrl_pipe(&ctrl_pipe_srv) {
+                    Ok(p) => {
+                        let _ = pipe_check_tx.send(Ok(()));
+                        p
+                    }
+                    Err(err) => {
+                        let _ = pipe_check_tx.send(Err(err.to_string()));
+                        return;
+                    }
+                };
+
                 let listener = tokio::net::TcpListener::from_std(std_listener)
                     .expect("convert tcp listener");
-                let router = server::build_router(shared_srv);
+                let router = server::build_router(Arc::clone(&shared_srv));
                 tracing::info!(
-                    "LarpPhone OS ready | Internal WS: ws://127.0.0.1:{}/ws | Frame Pipe: {} | Manager: http://manager.larpphone.local/",
-                    port,
-                    coord_srv.pipe_name()
+                    "LarpPhone OS ready | Ctrl Pipe: {} | Frame Pipe: {} | Internal UI HTTP: 127.0.0.1:{} | Manager: http://manager.larpphone.local/",
+                    ctrl_pipe_srv,
+                    coord_srv.pipe_name(),
+                    port
                 );
+                let mut http_shut_rx = shut_rx.clone();
+                tokio::spawn(run_ctrl_pipe_server(
+                    ctrl_pipe_srv,
+                    first_ctrl,
+                    shared_srv,
+                    shut_rx,
+                ));
                 tokio::spawn(run_frame_pipe_server(coord_srv));
                 tokio::spawn(async move {
                     let _ = tokio::signal::ctrl_c().await;
                     let _ = tx_sig.send(PhoneCommand::Shutdown);
                 });
-                let _ = axum::serve(listener, router).await;
+                let _ = axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = http_shut_rx.changed().await;
+                    })
+                    .await;
             });
         })
         .expect("spawn tokio thread");
+
+    if let Ok(Err(err)) = pipe_check_rx.recv() {
+        tracing::warn!(
+            "ctrl pipe {} already active ({}); LarpPhone OS is already running",
+            cli.ctrl_pipe,
+            err
+        );
+        if cli.open_ui {
+            let existing_port = read_live_runtime_info(&runtime_info_path)
+                .map(|r| r.http_port)
+                .or_else(|| (cfg.server.port > 0).then_some(cfg.server.port))
+                .unwrap_or(0);
+            if existing_port > 0 {
+                let code = run_manager_window(
+                    existing_port,
+                    cfg.resolve_manager_webview_dir(&config_path),
+                );
+                std::process::exit(code);
+            }
+        }
+        return;
+    }
+
+    let rt_info = RuntimeInfo {
+        pid: std::process::id(),
+        http_port: port,
+        ctrl_pipe: cli.ctrl_pipe.clone(),
+        frame_pipe: cli.frame_pipe.clone(),
+    };
+    let _ = rt_info.write(&runtime_info_path);
+    let _runtime_guard = RuntimeInfoGuard(runtime_info_path);
 
     // Watch target game PID if supplied
     if let Some(pid) = cli.watch_pid {
@@ -469,6 +685,7 @@ fn main() {
     let coord_loop = Arc::clone(&frame_coord);
     let opts = PhoneRuntimeOptions {
         status_shm: cli.status_shm,
+        ctrl_pipe: cli.ctrl_pipe,
         always_open: cli.always_open,
         watch_pid: cli.watch_pid,
     };
@@ -483,8 +700,9 @@ fn main() {
     // Main STA thread hosts the built-in hidden OS WebView2 (`http://os.larpphone.local/os`)
     run_os_webview_host(port, os_webview_dir, os_handle);
 
-    // Ensure background loop finishes clean Job Object teardown before exiting
+    // Ensure background loop & pipe servers finish clean teardown before exiting
     let _ = cmd_tx.send(PhoneCommand::Shutdown);
+    let _ = shut_tx.send(true);
     let _ = loop_join.join();
     std::thread::sleep(Duration::from_millis(40));
 }

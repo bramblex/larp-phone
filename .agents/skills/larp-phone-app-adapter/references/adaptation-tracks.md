@@ -29,7 +29,7 @@
 
 ## Track 3 — Managed Local Backend + Web UI (Default `runtime: "webapp"`, Zero SHM / Zero Electron!)
 
-**Reference**: `examples/python-backend-demo/`.
+**References**: `examples/python-backend-demo/`, `src/apps/hongguo-open-player/` (Managed Node), `src/apps/HGhub/` (Hybrid Static + Rust API).
 
 Ideal for Python (`FastAPI` / `Flask` / `http.server`), Node (`Express` / `Hono`), Go, Rust, or bundled `.exe` web servers:
 1. Bind your backend strictly to `127.0.0.1` on `int(os.environ["LARP_BACKEND_PORT"])` (or fixed port if declared).
@@ -43,10 +43,10 @@ Ideal for Python (`FastAPI` / `Flask` / `http.server`), Node (`Express` / `Hono`
 
 ## Track 4 — Explicit Native Direct-Pipe App (`"runtime": "native"`)
 
-**References**: `src/apps/gba-phone-plugin/` (pure Rust 60 FPS GBA emulator), `src/apps/HGhub/` (Tauri 2), `src/apps/hongguo-open-player/` (Electron OSR).
+**Reference**: `src/apps/gba-phone-plugin/` (pure Rust 60 FPS GBA emulator).
 
-Use ONLY when WebView2 is unsuitable (action emulators, native GPU/WGC capture, or existing heavy desktop apps):
+Use ONLY when WebView2 is unsuitable (action emulators, native GPU/WGC capture):
 1. Explicitly set `"runtime": "native"` and `"entry": { "cmd": "...", "args": [...], "cwd": "." }` in `app.json`.
-2. Connect directly to `LARP_PHONE_WS` (`ws://127.0.0.1:19880/ws`), send `hello`, handle 10-key `input` (`disable_hold_exit: true`, `key_release: true` for action games/emulators — `Hold R3/H` force-exits), `lifecycle`, `config_update`, `ping`.
-3. Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) with standard file write APIs (Rust `OpenOptions::write(true)`, Node `fs.openSync(pipe, 'w')`, Python `open(pipe, 'wb', buffering=0)` — zero Win32 FFI, zero helper subprocess), send 1 `LPH1` handshake, then `512×1024` `LPF1` (`BGRA8` or `RGBA8`) frames. Stop writing immediately on `blur` / `suspend`.
+2. Connect directly to `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`, duplex NDJSON), send `hello`, handle 10-key `input` (`disable_hold_exit: true`, `key_release: true` for action games/emulators — `Hold R3/H` force-exits), `lifecycle`, `config_update`, `ping`.
+3. Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) with standard file write APIs (Rust `OpenOptions::write(true)`, Node `fs.openSync(pipe, 'w')`, Python `open(pipe, 'wb', buffering=0)` — zero helper subprocess), send 1 `LPH1` handshake, then `512×1024` `LPF1` (`BGRA8` or `RGBA8`) frames. Stop writing immediately on `blur` / `suspend`.
 4. Keep all writable files in `LARP_PHONE_DATA_DIR` (`apps/<id>/data/`) and ROMs in `apps/<id>/roms/` (both preserved across `.lpa` upgrades).
