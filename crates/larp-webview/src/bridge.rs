@@ -15,6 +15,7 @@ pub enum WebAppHostEvent {
     EvalScript(String),
     Navigate(String),
     SetStreaming(bool),
+    Reveal,
     Terminate,
 }
 

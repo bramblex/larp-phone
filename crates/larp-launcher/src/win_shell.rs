@@ -57,6 +57,38 @@ pub fn enable_dpi_awareness() {
     }
 }
 
+/// Applies Win11/Win10 dark title bar + Leonida dark caption color (`#0c0a14`) so the native frame matches WebView2.
+pub fn apply_dark_window_frame(hwnd_raw: isize) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attr: u32,
+            val: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    let dark: i32 = 1;
+    // COLORREF is 0x00BBGGRR for #0c0a14 -> R=0x0c, G=0x0a, B=0x14
+    let caption_rgb: u32 = 0x0014_0A0C;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_CAPTION_COLOR,
+            (&caption_rgb as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// Applies the embedded resource icon (#1, gta6.ico) to the window title bar and taskbar button.
 pub fn apply_embedded_window_icon(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{

@@ -22,7 +22,41 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::platform::windows::WindowExtWindows;
 use tao::window::WindowBuilder;
-use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+
+/// Unified Leonida dark background (`#0c0a14`) eliminating WebView2 cold-start white flash.
+const DARK_BG_RGBA: (u8, u8, u8, u8) = (12, 10, 20, 255);
+
+/// Applies Win11/Win10 dark title bar + Leonida dark caption color (`#0c0a14`) to visible desktop WebView2 windows.
+fn apply_dark_window_frame(hwnd_raw: isize) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attr: u32,
+            val: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    let dark: i32 = 1;
+    let caption_rgb: u32 = 0x0014_0A0C;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_CAPTION_COLOR,
+            (&caption_rgb as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
 
 use crate::backend::BackendSupervisor;
 use crate::bridge::{CtrlBridgeConfig, WebAppHostEvent, spawn_ctrl_bridge};
@@ -249,7 +283,7 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
         } else {
             webapp.login_window.title.clone()
         };
-        WindowBuilder::new()
+        let w = WindowBuilder::new()
             .with_title(title)
             .with_inner_size(LogicalSize::new(
                 webapp.login_window.width.max(360) as f64,
@@ -257,8 +291,11 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
             ))
             .with_resizable(true)
             .with_decorations(true)
+            .with_visible(false)
             .build(&event_loop)
-            .expect("failed to create login window")
+            .expect("failed to create login window");
+        apply_dark_window_frame(w.hwnd() as isize);
+        w
     } else {
         let w = WindowBuilder::new()
             .with_title(format!("LarpPhoneApp-{app_id}"))
@@ -272,7 +309,22 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
     };
 
     let mut web_context = WebContext::new(Some(webview_dir));
-    let mut builder = WebViewBuilder::new_with_web_context(&mut web_context).with_url(&start_url);
+    let mut builder = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color(DARK_BG_RGBA)
+        .with_url(&start_url);
+    if args.login_mode {
+        let load_proxy = el_proxy.clone();
+        builder = builder.with_on_page_load_handler(move |ev, _| {
+            if matches!(ev, PageLoadEvent::Finished) {
+                let _ = load_proxy.send_event(WebAppHostEvent::Reveal);
+            }
+        });
+        let fb_proxy = el_proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let _ = fb_proxy.send_event(WebAppHostEvent::Reveal);
+        });
+    }
 
     let mut browser_args: Vec<String> = Vec::new();
     if !args.login_mode {
@@ -470,6 +522,8 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
     let streaming_loop = Arc::clone(&streaming);
     let shutdown_loop = Arc::clone(&shutdown);
     let backend_loop = Arc::clone(&backend_box);
+    let is_login_mode = args.login_mode;
+    let mut login_revealed = false;
     event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let _keep_router_alive = &vhost_router;
@@ -484,6 +538,13 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
                     sup.shutdown();
                 }
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(WebAppHostEvent::Reveal) => {
+                if is_login_mode && !login_revealed {
+                    login_revealed = true;
+                    window.set_visible(true);
+                    window.set_focus();
+                }
             }
             Event::UserEvent(WebAppHostEvent::EvalScript(js)) => {
                 let _ = webview.evaluate_script(&js);
@@ -586,7 +647,12 @@ pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &
         }
     };
 
-    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    #[derive(Debug)]
+    enum ManagerEvent {
+        Reveal,
+    }
+
+    let mut event_loop = EventLoopBuilder::<ManagerEvent>::with_user_event().build();
     let title = if locale == LOCALE_ZH_CN {
         "LarpPhone 应用与设置中心"
     } else {
@@ -597,31 +663,67 @@ pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &
         .with_inner_size(LogicalSize::new(1120.0, 780.0))
         .with_resizable(true)
         .with_decorations(true)
+        .with_visible(false)
         .build(&event_loop)
         .expect("failed to create manager window");
+    apply_dark_window_frame(window.hwnd() as isize);
 
     let mut web_context = WebContext::new(Some(webview_data_dir));
+    // Direct loopback proxy avoids Chromium V8 PAC evaluation latency (1-2s faster cold start).
     let browser_args = format!(
-        "--proxy-pac-url={} --unsafely-treat-insecure-origin-as-secure={}",
-        router.pac_url(),
+        "--proxy-server=http://127.0.0.1:{} --unsafely-treat-insecure-origin-as-secure={}",
+        router.port(),
         router.origin()
     );
     let url = format!("{}/", router.origin());
+    let ipc_proxy = event_loop.create_proxy();
+    let load_proxy = event_loop.create_proxy();
+    let fb_proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1800));
+        let _ = fb_proxy.send_event(ManagerEvent::Reveal);
+    });
+
     let _webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color(DARK_BG_RGBA)
         .with_url(&url)
         .with_additional_browser_args(browser_args)
+        .with_on_page_load_handler(move |ev, _| {
+            if matches!(ev, PageLoadEvent::Finished) {
+                let p = load_proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(120));
+                    let _ = p.send_event(ManagerEvent::Reveal);
+                });
+            }
+        })
+        .with_ipc_handler(move |req| {
+            if req.body().contains("ready_to_show") {
+                let _ = ipc_proxy.send_event(ManagerEvent::Reveal);
+            }
+        })
         .build(&window)
         .expect("failed to create manager WebView2");
 
+    let mut revealed = false;
     event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let _keep_router_alive = &router;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(ManagerEvent::Reveal) => {
+                if !revealed {
+                    revealed = true;
+                    window.set_visible(true);
+                    window.set_focus();
+                }
+            }
+            _ => {}
         }
     });
     0
@@ -730,13 +832,15 @@ pub fn run_os_webview_host(
     configure_hidden_tool_window(window.hwnd() as isize, DEFAULT_WIDTH, DEFAULT_HEIGHT);
 
     let mut web_context = WebContext::new(Some(webview_data_dir));
+    // Direct loopback proxy avoids Chromium V8 PAC startup delay for local OS UI.
     let browser_args = format!(
-        "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --proxy-pac-url={} --unsafely-treat-insecure-origin-as-secure={}",
-        router.pac_url(),
+        "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --proxy-server=http://127.0.0.1:{} --unsafely-treat-insecure-origin-as-secure={}",
+        router.port(),
         router.origin()
     );
     let url = format!("{}/os", router.origin());
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color(DARK_BG_RGBA)
         .with_url(&url)
         .with_additional_browser_args(browser_args)
         .build(&window)

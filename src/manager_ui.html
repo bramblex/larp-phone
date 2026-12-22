@@ -1186,7 +1186,11 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-refreshAll();
+refreshAll().catch(() => {}).finally(() => {
+  if (window.ipc && typeof window.ipc.postMessage === 'function') {
+    window.ipc.postMessage('{"type":"ready_to_show"}');
+  }
+});
 setInterval(() => { if (!isDragging) refreshAll(); }, 5000);
 </script>
 </body>

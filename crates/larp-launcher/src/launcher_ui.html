@@ -695,6 +695,7 @@
       launching = false;
       state = Object.assign(state, msg.data);
       render();
+    } else if (msg.type === 'shown') {
       maybeStartCountdown();
     } else if (msg.type === 'toast') {
       if (msg.error) launching = false;
@@ -703,7 +704,14 @@
     }
   };
 
-  post({ type: 'ready' });
+  if (window.__LAUNCHER_INIT_STATE__ && typeof window.__LAUNCHER_INIT_STATE__ === 'object') {
+    state = Object.assign(state, window.__LAUNCHER_INIT_STATE__);
+    render();
+    // Reveal window once DOM & styles are painted (zero white flash)
+    setTimeout(() => post({ type: 'ready_to_show' }), 20);
+  } else {
+    post({ type: 'ready' });
+  }
 })();
 </script>
 </body>

@@ -5,6 +5,7 @@ mod layout;
 mod win_shell;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use larp_phone_protocol::{LOCALE_ZH_CN, normalize_locale_pref};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::WindowBuilder;
-use wry::{WebContext, WebViewBuilder};
+use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 use crate::launch::{launch_game, open_phone_manager};
 use crate::layout::{LauncherState, RuntimeLayout};
@@ -27,9 +28,10 @@ const LAUNCHER_HTML: &str = include_str!("launcher_ui.html");
 #[derive(Debug)]
 enum AppEvent {
     Ipc(String),
+    Reveal,
 }
 
-fn build_state_payload(layout: &RuntimeLayout) -> Value {
+fn build_state_data(layout: &RuntimeLayout) -> Value {
     let game_dir = layout.read_game_dir();
     let game_dir_valid = RuntimeLayout::is_valid_game_dir(&game_dir);
     let st = layout.load_state();
@@ -40,21 +42,25 @@ fn build_state_payload(layout: &RuntimeLayout) -> Value {
         ShortcutStatus::PointsElsewhere(_) => "elsewhere",
     };
     json!({
+        "build_label": layout.read_build_label(),
+        "mode_label": layout.mode_label,
+        "game_dir": game_dir,
+        "game_dir_valid": game_dir_valid,
+        "last_preset": st.normalized_preset(),
+        "skip_intro": st.skip_intro,
+        "enable_phone": st.enable_phone,
+        "locale": locale,
+        "locale_pref": st.normalized_locale_pref(),
+        "shortcut_status": shortcut_status,
+        "larp_running": is_process_running("larp.exe"),
+        "has_phone_exe": layout.phone_exe.is_file(),
+    })
+}
+
+fn build_state_payload(layout: &RuntimeLayout) -> Value {
+    json!({
         "type": "state",
-        "data": {
-            "build_label": layout.read_build_label(),
-            "mode_label": layout.mode_label,
-            "game_dir": game_dir,
-            "game_dir_valid": game_dir_valid,
-            "last_preset": st.normalized_preset(),
-            "skip_intro": st.skip_intro,
-            "enable_phone": st.enable_phone,
-            "locale": locale,
-            "locale_pref": st.normalized_locale_pref(),
-            "shortcut_status": shortcut_status,
-            "larp_running": is_process_running("larp.exe"),
-            "has_phone_exe": layout.phone_exe.is_file(),
-        }
+        "data": build_state_data(layout)
     })
 }
 
@@ -79,23 +85,42 @@ fn main() {
         .with_inner_size(LogicalSize::new(720.0, 568.0))
         .with_resizable(false)
         .with_decorations(true)
+        .with_visible(false)
         .build(&event_loop)
         .expect("failed to create launcher window");
 
     let hwnd_raw = window.hwnd();
     win_shell::apply_embedded_window_icon(hwnd_raw);
+    win_shell::apply_dark_window_frame(hwnd_raw);
     let webview_dir = layout.phone_data_dir.join(".webview").join("launcher");
     let _ = std::fs::create_dir_all(&webview_dir);
     let mut web_context = WebContext::new(Some(webview_dir));
 
+    // Pre-inject initial state synchronously so first paint has real UI (zero "Loading..." / zero white flash).
+    let init_script = format!("window.__LAUNCHER_INIT_STATE__ = {};", build_state_data(&layout));
+    let load_proxy = event_loop.create_proxy();
+    let fallback_proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = fallback_proxy.send_event(AppEvent::Reveal);
+    });
+
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color((12, 10, 20, 255))
+        .with_initialization_script(&init_script)
         .with_html(LAUNCHER_HTML)
+        .with_on_page_load_handler(move |ev, _| {
+            if matches!(ev, PageLoadEvent::Finished) {
+                let _ = load_proxy.send_event(AppEvent::Reveal);
+            }
+        })
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(AppEvent::Ipc(req.body().to_string()));
         })
         .build(&window)
         .expect("failed to create launcher WebView2");
 
+    let mut revealed = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -105,12 +130,28 @@ fn main() {
             } => {
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(AppEvent::Reveal) => {
+                if !revealed {
+                    revealed = true;
+                    window.set_visible(true);
+                    window.set_focus();
+                    let _ = webview.evaluate_script(&dispatch_js(&json!({ "type": "shown" })));
+                }
+            }
             Event::UserEvent(AppEvent::Ipc(raw)) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
                     return;
                 };
                 let msg_type = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 match msg_type {
+                    "ready_to_show" => {
+                        if !revealed {
+                            revealed = true;
+                            window.set_visible(true);
+                            window.set_focus();
+                            let _ = webview.evaluate_script(&dispatch_js(&json!({ "type": "shown" })));
+                        }
+                    }
                     "ready" => {
                         let _ = webview.evaluate_script(&dispatch_js(&build_state_payload(&layout)));
                     }
