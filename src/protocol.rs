@@ -128,7 +128,7 @@ impl PluginCapabilities {
     }
 }
 
-/// The 8 standardized logical keys forwarded to plugins (system keys are never forwarded).
+/// The 10 standardized logical keys forwarded to plugins (system toggle key R3/H is never forwarded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogicalKey {
@@ -140,6 +140,8 @@ pub enum LogicalKey {
     Back,
     Fn1,
     Fn2,
+    Lb,
+    Rb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

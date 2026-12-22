@@ -28,7 +28,7 @@ pub struct HomeAppTile {
 pub struct OverlayHints {
     pub toast: Option<String>,
     pub hold_back_progress: Option<f32>,
-    pub hold_exit_uses_rb: bool,
+    pub hold_exit_uses_r3: bool,
 }
 
 struct CachedIcon {
@@ -75,7 +75,7 @@ impl PhoneRenderer {
             buf,
             28,
             104,
-            "方向键选择 · A/Enter 打开 · LB/Q 退出",
+            "方向键选择 · A/Enter 打开 · R3/H 切回原生",
             15.0,
             Rgba(148, 163, 192, 255),
             456,
@@ -254,7 +254,7 @@ impl PhoneRenderer {
             buf,
             28,
             966,
-            "X 播放/暂停音乐 · Y 下一首 · B 退回原生手机",
+            "X 播放/暂停 · Y 下一首 · B 收起手机(保留Hub)",
             15.0,
             Rgba(130, 145, 175, 255),
             456,
@@ -472,8 +472,8 @@ impl PhoneRenderer {
             if fill_w > 4 {
                 self.fill_rounded_rect(buf, 58, y + 32, fill_w, 6, 3, Rgba(245, 92, 92, 255));
             }
-            let hold_msg = if hints.hold_exit_uses_rb {
-                "继续按住 RB / E 返回 Phone Hub..."
+            let hold_msg = if hints.hold_exit_uses_r3 {
+                "继续按住 R3 / H 返回 Phone Hub..."
             } else {
                 "继续按住 B / Backspace 返回 Phone Hub..."
             };

@@ -365,6 +365,7 @@ pub fn run_hub_loop(
     } else {
         PhoneState::Closed
     };
+    let mut prefer_hub_on_open = shared.snapshot_config().prefer_hub_on_open;
     let mut view = HubView::Desktop;
     let mut home_focus: usize = 0;
     let mut active_plugin_id: Option<String> = None;
@@ -460,6 +461,7 @@ pub fn run_hub_loop(
                     if new_cfg.active_profile.trim().is_empty() {
                         new_cfg.active_profile = "default".into();
                     }
+                    prefer_hub_on_open = new_cfg.prefer_hub_on_open;
                     shared.music.reload_config(&new_cfg.music);
                     let _ = new_cfg.save(&shared.config_path);
                     *shared.config.lock().unwrap_or_else(|e| e.into_inner()) = new_cfg;
@@ -689,6 +691,7 @@ pub fn run_hub_loop(
                     last_render = now - Duration::from_secs(1);
                 }
                 HubCommand::WebForceEnterHub => {
+                    set_prefer_hub_on_open(&shared, &mut prefer_hub_on_open, true);
                     if state != PhoneState::HubHome && state != PhoneState::AppActive {
                         state = PhoneState::HubHome;
                         view = HubView::Desktop;
@@ -696,6 +699,7 @@ pub fn run_hub_loop(
                     }
                 }
                 HubCommand::WebForceExitToNative => {
+                    set_prefer_hub_on_open(&shared, &mut prefer_hub_on_open, false);
                     exit_to_native(
                         &mut state,
                         &mut active_plugin_id,
@@ -788,9 +792,16 @@ pub fn run_hub_loop(
                         last_rt_seq = Some(st.rt_hit_seq);
                         last_rt_change = now;
                         if state == PhoneState::Closed {
-                            state = PhoneState::Native;
                             grace_until = None;
-                            tracing::debug!("in-game phone opened -> NATIVE");
+                            if prefer_hub_on_open {
+                                state = PhoneState::HubHome;
+                                view = HubView::Desktop;
+                                last_render = now - Duration::from_secs(1);
+                                tracing::debug!("in-game phone opened -> HUB_HOME (sticky)");
+                            } else {
+                                state = PhoneState::Native;
+                                tracing::debug!("in-game phone opened -> NATIVE");
+                            }
                         }
                     } else if state != PhoneState::Closed
                         && now.saturating_duration_since(last_rt_change) >= PHONE_CLOSE_TIMEOUT
@@ -846,6 +857,7 @@ pub fn run_hub_loop(
         for action in actions {
             match action {
                 InputAction::EnterHub => {
+                    set_prefer_hub_on_open(&shared, &mut prefer_hub_on_open, true);
                     if state == PhoneState::Native {
                         state = PhoneState::HubHome;
                         view = HubView::Desktop;
@@ -854,6 +866,7 @@ pub fn run_hub_loop(
                     }
                 }
                 InputAction::ExitToNative => {
+                    set_prefer_hub_on_open(&shared, &mut prefer_hub_on_open, false);
                     exit_to_native(
                         &mut state,
                         &mut active_plugin_id,
@@ -958,7 +971,7 @@ pub fn run_hub_loop(
         let hints = OverlayHints {
             toast: toast.as_ref().map(|(t, _)| t.clone()),
             hold_back_progress: hold_prog,
-            hold_exit_uses_rb: poller.hold_exit_uses_rb(),
+            hold_exit_uses_r3: poller.hold_exit_uses_r3(),
         };
 
         match state {
@@ -1479,16 +1492,29 @@ fn handle_desktop_key(
         LogicalKey::Fn2 => {
             music.next();
         }
+        LogicalKey::Lb | LogicalKey::Rb => {}
     }
     None
+}
+
+fn set_prefer_hub_on_open(shared: &HubShared, slot: &mut bool, val: bool) {
+    if *slot == val {
+        return;
+    }
+    *slot = val;
+    let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.prefer_hub_on_open != val {
+        cfg.prefer_hub_on_open = val;
+        let _ = cfg.save(&shared.config_path);
+    }
 }
 
 fn handle_music_key(key: LogicalKey, view: &mut HubView, music: &MusicEngine) {
     match key {
         LogicalKey::Up => music.move_focus(-1),
         LogicalKey::Down => music.move_focus(1),
-        LogicalKey::Left => music.prev(),
-        LogicalKey::Right => music.next(),
+        LogicalKey::Left | LogicalKey::Lb => music.prev(),
+        LogicalKey::Right | LogicalKey::Rb => music.next(),
         LogicalKey::Confirm => music.play_focused(),
         LogicalKey::Back => *view = HubView::Desktop,
         LogicalKey::Fn1 => music.cycle_mode(),

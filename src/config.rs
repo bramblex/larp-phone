@@ -269,6 +269,8 @@ pub struct HubConfig {
     pub server: ServerConfig,
     #[serde(default)]
     pub music: MusicConfig,
+    #[serde(default)]
+    pub prefer_hub_on_open: bool,
     #[serde(default = "default_active_profile")]
     pub active_profile: String,
     #[serde(default)]
@@ -286,6 +288,7 @@ impl Default for HubConfig {
         Self {
             server: ServerConfig::default(),
             music: MusicConfig::default(),
+            prefer_hub_on_open: false,
             active_profile: default_active_profile(),
             plugins_dir: String::new(),
             profiles_dir: String::new(),

@@ -42,18 +42,17 @@ Included helper scripts (Python 3 stdlib only, zero external dependencies):
 
 ## Controls (Gamepad & Keyboard 1:1 Aligned)
 
-While inside Phone Hub or any plugin app, **only** the 10 phone keys below are exclusively hijacked from the game. **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
+While inside Phone Hub or any plugin app, **only** the 11 phone keys below are exclusively hijacked from the game. **Triggers (`LT`/`RT`), Analog Sticks, `WASD`, and Mouse pass through to GTA VI** so you can drive and steer normally.
 
 | Action | Gamepad | Keyboard | Delivered to Plugin? |
 |---|---|---|---|
-| Enter Phone Hub (when in-game phone is open) | `RB` | `E` | No (Hub system key, 0-frame leak) |
-| Exit Phone Hub back to native phone | `LB` | `Q` | No (Hub system key, 220 ms release grace) |
-| **Force-exit any plugin back to Hub Home** | **Hold `B` (≥ 550 ms)** | **Hold `Backspace` (≥ 550 ms)** | No (Hub OS Home key) |
+| Toggle Phone Hub On / Off (remembered across phone re-opens) | `R3` (Right Stick Click) | `H` | No (Hub system toggle, 0-frame leak) |
+| **Force-exit any plugin back to Hub Home** | **Hold `B` (normal) / Hold `R3` (game mode, ≥ 550 ms)** | **Hold `Backspace` / Hold `H` (≥ 550 ms)** | No (Hub OS Home key) |
 | Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` | Yes (`up` / `down` / `left` / `right`) |
 | Confirm / Play / Pause | `A` | `Enter` | Yes (`confirm`) |
-| Back / Plugin-decided Exit | Short press `B` | Short press `Backspace` | Yes (`back`) |
-| Function 1 | `X` | `X` | Yes (`fn1`) |
-| Function 2 | `Y` | `Y` | Yes (`fn2`) |
+| Back / Plugin-decided Exit | Short press `B` (instant in game mode) | Short press `Backspace` | Yes (`back`) |
+| Function 1 / Function 2 | `X` / `Y` | `X` / `Y` | Yes (`fn1` / `fn2`) |
+| Left / Right Shoulder (e.g. GBA L / R) | `LB` / `RB` | `Q` / `E` | Yes (`lb` / `rb`) |
 
 ---
 
