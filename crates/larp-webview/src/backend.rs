@@ -7,7 +7,197 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use larp_phone_protocol::{WebAppBackendSpec, app_virtual_origin, render_template};
+use larp_phone_protocol::{
+    LOCALE_ZH_CN, WebAppBackendSpec, app_virtual_origin, detect_system_locale, render_template,
+    resolve_ui_locale,
+};
+
+fn is_zh_locale() -> bool {
+    let loc = std::env::var("LARP_PHONE_LOCALE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| resolve_ui_locale(&s))
+        .unwrap_or_else(detect_system_locale);
+    loc == LOCALE_ZH_CN
+}
+
+fn append_backend_log(log_path: &Path, line: &str) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(f, "[larp-webview] {line}");
+    }
+}
+
+fn is_usable_executable(p: &Path) -> bool {
+    let Ok(meta) = fs::metadata(p) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    // Skip zero-byte WindowsApps Store redirect stubs (e.g. WindowsApps\python.exe)
+    let lower = p.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("\\microsoft\\windowsapps\\") && meta.len() == 0 {
+        return false;
+    }
+    true
+}
+
+fn search_in_path(cmd: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let has_ext = Path::new(cmd).extension().is_some();
+    for dir in std::env::split_paths(&path_var) {
+        if has_ext {
+            let cand = dir.join(cmd);
+            if is_usable_executable(&cand) {
+                return Some(cand);
+            }
+        } else {
+            for ext in ["exe", "cmd", "bat"] {
+                let cand = dir.join(format!("{cmd}.{ext}"));
+                if is_usable_executable(&cand) {
+                    return Some(cand);
+                }
+            }
+            let cand = dir.join(cmd);
+            if is_usable_executable(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn find_newest_child_exe(parent: &Path, rel_inside_child: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs.into_iter().rev() {
+        let cand = dir.join(rel_inside_child);
+        if is_usable_executable(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn find_well_known_node() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(fnm_dir) = std::env::var("FNM_DIR") {
+        candidates.push(PathBuf::from(&fnm_dir).join("aliases").join("default").join("node.exe"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let ap = PathBuf::from(&appdata);
+        candidates.push(ap.join("fnm").join("aliases").join("default").join("node.exe"));
+        if let Some(p) = find_newest_child_exe(&ap.join("fnm").join("node-versions"), r"installation\node.exe") {
+            candidates.push(p);
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let lp = PathBuf::from(&local);
+        candidates.push(lp.join("fnm").join("aliases").join("default").join("node.exe"));
+        if let Some(p) = find_newest_child_exe(&lp.join("fnm").join("node-versions"), r"installation\node.exe") {
+            candidates.push(p);
+        }
+        candidates.push(lp.join("Volta").join("bin").join("node.exe"));
+    }
+    if let Ok(nvm_sym) = std::env::var("NVM_SYMLINK") {
+        candidates.push(PathBuf::from(nvm_sym).join("node.exe"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let hp = PathBuf::from(&home);
+        candidates.push(hp.join(".fnm").join("aliases").join("default").join("node.exe"));
+        if let Some(p) = find_newest_child_exe(&hp.join(".fnm").join("node-versions"), r"installation\node.exe") {
+            candidates.push(p);
+        }
+        candidates.push(hp.join(".volta").join("bin").join("node.exe"));
+        candidates.push(hp.join("scoop").join("shims").join("node.exe"));
+        candidates.push(hp.join("scoop").join("apps").join("nodejs").join("current").join("node.exe"));
+        candidates.push(hp.join("scoop").join("apps").join("nodejs-lts").join("current").join("node.exe"));
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"));
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if let Some(p) = find_newest_child_exe(&PathBuf::from(appdata).join("nvm"), "node.exe") {
+            candidates.push(p);
+        }
+    }
+    candidates.into_iter().find(|p| is_usable_executable(p))
+}
+
+fn find_well_known_python() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let lp = PathBuf::from(&local);
+        candidates.push(lp.join("Python").join("bin").join("python.exe"));
+        if let Some(p) = find_newest_child_exe(&lp.join("Programs").join("Python"), "python.exe") {
+            candidates.push(p);
+        }
+        if let Some(p) = find_newest_child_exe(&lp.join("uv").join("python"), "python.exe") {
+            candidates.push(p);
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if let Some(p) = find_newest_child_exe(&PathBuf::from(appdata).join("uv").join("python"), "python.exe") {
+            candidates.push(p);
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let hp = PathBuf::from(&home);
+        candidates.push(hp.join(".pyenv").join("pyenv-win").join("shims").join("python.exe"));
+        candidates.push(hp.join("scoop").join("shims").join("python.exe"));
+    }
+    for root in [r"C:\Program Files", r"C:\"] {
+        let rp = Path::new(root);
+        if let Ok(rd) = fs::read_dir(rp) {
+            let mut py_dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().starts_with("python"))
+                })
+                .collect();
+            py_dirs.sort();
+            for d in py_dirs.into_iter().rev() {
+                candidates.push(d.join("python.exe"));
+            }
+        }
+    }
+    candidates.into_iter().find(|p| is_usable_executable(p))
+}
+
+/// Resolves a backend command:
+/// 1) absolute path, 2) relative file inside `app_dir`, 3) current `PATH`,
+/// 4) common Windows version-manager / install paths for `node` & `python` (handles GUI launches without shell profile `PATH`, e.g. `fnm`/`nvm`/`volta`/`scoop`/`uv`).
+pub fn resolve_backend_command(raw_cmd: &str, app_dir: &Path) -> String {
+    let p = Path::new(raw_cmd);
+    if p.is_absolute() {
+        return raw_cmd.to_string();
+    }
+    let rel = app_dir.join(p);
+    if is_usable_executable(&rel) {
+        return rel.to_string_lossy().to_string();
+    }
+    if let Some(in_path) = search_in_path(raw_cmd) {
+        return in_path.to_string_lossy().to_string();
+    }
+    let lower = raw_cmd.to_ascii_lowercase();
+    let well_known = match lower.as_str() {
+        "node" | "node.exe" => find_well_known_node(),
+        "python" | "python3" | "python.exe" => find_well_known_python(),
+        _ => None,
+    };
+    if let Some(found) = well_known {
+        return found.to_string_lossy().to_string();
+    }
+    raw_cmd.to_string()
+}
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -92,25 +282,18 @@ impl BackendSupervisor {
         let app_dir_str = app_dir.to_string_lossy().to_string();
         let data_dir_str = data_dir.to_string_lossy().to_string();
 
+        let is_zh = is_zh_locale();
         let raw_cmd = spec.cmd.trim();
         if raw_cmd.is_empty() {
-            return Err("webapp.backend.cmd 不能为空".into());
+            return Err(if is_zh {
+                "webapp.backend.cmd 不能为空"
+            } else {
+                "webapp.backend.cmd cannot be empty"
+            }
+            .into());
         }
 
-        // Resolve relative executable inside app_dir if it exists; otherwise invoke from PATH (e.g. `python`, `node`).
-        let cmd_exe = {
-            let p = Path::new(raw_cmd);
-            if p.is_absolute() {
-                raw_cmd.to_string()
-            } else {
-                let cand = app_dir.join(p);
-                if cand.is_file() {
-                    cand.to_string_lossy().to_string()
-                } else {
-                    raw_cmd.to_string()
-                }
-            }
-        };
+        let cmd_exe = resolve_backend_command(raw_cmd, app_dir);
 
         let cwd = if spec.cwd.trim().is_empty() || spec.cwd.trim() == "." {
             app_dir.to_path_buf()
@@ -146,6 +329,16 @@ impl BackendSupervisor {
             .env("LARP_PHONE_DATA_DIR", &data_dir_str)
             .env("LARP_PHONE_MODE", mode);
 
+        // Prepend resolved interpreter's bin dir to child PATH so nested tools/DLLs resolve even from GUI launches.
+        if let Some(bin_dir) = Path::new(&cmd_exe).parent().filter(|p| p.is_dir()) {
+            let cur_path = std::env::var_os("PATH").unwrap_or_default();
+            let mut dirs = vec![bin_dir.to_path_buf()];
+            dirs.extend(std::env::split_paths(&cur_path));
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                cmd.env("PATH", joined);
+            }
+        }
+
         if let Some(pp) = profile_path {
             cmd.env("LARP_PHONE_PROFILE_PATH", pp);
         }
@@ -165,7 +358,15 @@ impl BackendSupervisor {
         }
 
         let child = cmd.spawn().map_err(|e| {
-            format!("启动后端命令 `{cmd_exe}` 失败: {e}（日志: {}）", log_path.display())
+            append_backend_log(
+                &log_path,
+                &format!("spawn failed: cmd={cmd_exe:?} args={expanded_args:?} cwd={cwd:?} err={e}"),
+            );
+            if is_zh {
+                format!("启动后端命令 `{cmd_exe}` 失败: {e}（日志: {}）", log_path.display())
+            } else {
+                format!("Failed to start backend `{cmd_exe}`: {e} (log: {})", log_path.display())
+            }
         })?;
 
         let job = NestedJobObject::new();
@@ -198,26 +399,42 @@ impl BackendSupervisor {
     }
 
     fn wait_until_ready(&mut self, ready_path: &str, timeout: Duration) -> Result<(), String> {
+        let is_zh = is_zh_locale();
         let deadline = Instant::now() + timeout;
         let path = ready_path.trim();
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {
-                return Err(format!(
-                    "后端进程提前退出 ({status})，详见 {}",
-                    self.log_path.display()
-                ));
+                append_backend_log(&self.log_path, &format!("backend exited prematurely with {status}"));
+                return Err(if is_zh {
+                    format!("后端进程提前退出 ({status})，详见 {}", self.log_path.display())
+                } else {
+                    format!("Backend exited early ({status}), see {}", self.log_path.display())
+                });
             }
             if probe_port_ready(self.port, path) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(80));
         }
-        Err(format!(
-            "后端在 {} ms 内未就绪 (127.0.0.1:{})，详见 {}",
-            timeout.as_millis(),
-            self.port,
-            self.log_path.display()
-        ))
+        append_backend_log(
+            &self.log_path,
+            &format!("readiness timeout after {} ms on 127.0.0.1:{}", timeout.as_millis(), self.port),
+        );
+        Err(if is_zh {
+            format!(
+                "后端在 {} ms 内未就绪 (127.0.0.1:{})，详见 {}",
+                timeout.as_millis(),
+                self.port,
+                self.log_path.display()
+            )
+        } else {
+            format!(
+                "Backend not ready within {} ms (127.0.0.1:{}), see {}",
+                timeout.as_millis(),
+                self.port,
+                self.log_path.display()
+            )
+        })
     }
 
     pub fn shutdown(&mut self) {
@@ -236,12 +453,16 @@ impl Drop for BackendSupervisor {
 }
 
 pub fn allocate_backend_port(requested: u16, fallback: bool) -> Result<u16, String> {
+    let is_zh = is_zh_locale();
     if requested == 0 {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| format!("无法分配空闲本地端口: {e}"))?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| {
+            if is_zh { format!("无法分配空闲本地端口: {e}") } else { format!("Failed to allocate free local port: {e}") }
+        })?;
         let port = listener
             .local_addr()
-            .map_err(|e| format!("读取端口失败: {e}"))?
+            .map_err(|e| {
+                if is_zh { format!("读取端口失败: {e}") } else { format!("Failed to read allocated port: {e}") }
+            })?
             .port();
         drop(listener);
         return Ok(port);
@@ -253,9 +474,11 @@ pub fn allocate_backend_port(requested: u16, fallback: bool) -> Result<u16, Stri
             Ok(requested)
         }
         Err(_) if fallback => allocate_backend_port(0, false),
-        Err(e) => Err(format!(
-            "指定后端端口 {requested} 已被占用 ({e})；可改用 port=0 或设置 port_fallback=true"
-        )),
+        Err(e) => Err(if is_zh {
+            format!("指定后端端口 {requested} 已被占用 ({e})；可改用 port=0 或设置 port_fallback=true")
+        } else {
+            format!("Backend port {requested} is already in use ({e}); use port=0 or port_fallback=true")
+        }),
     }
 }
 
@@ -325,5 +548,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(30));
         }
         assert!(exited, "nested job must terminate backend process tree");
+    }
+
+    #[test]
+    fn resolves_local_exe_and_well_known_node_without_shell_path() {
+        let tmp = std::env::temp_dir().join("larp_backend_resolve_test");
+        let _ = fs::create_dir_all(&tmp);
+        let local_exe = tmp.join("my-backend.exe");
+        fs::write(&local_exe, b"stub").unwrap();
+        assert_eq!(
+            resolve_backend_command("my-backend.exe", &tmp),
+            local_exe.to_string_lossy()
+        );
+        let _ = fs::remove_dir_all(&tmp);
+
+        if let Some(found) = find_well_known_node() {
+            assert!(found.is_file(), "discovered node.exe must exist: {:?}", found);
+        }
     }
 }
