@@ -144,7 +144,7 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) ->
     Ok(larp_pid)
 }
 
-/// Opens LarpPhone's built-in WebView2 Manager window (zero console window).
+/// Opens Vice Phone's built-in WebView2 Manager window (zero console window).
 pub fn open_phone_manager(layout: &RuntimeLayout, locale: &str) -> Result<(), String> {
     let is_zh = locale == LOCALE_ZH_CN;
     if !layout.phone_exe.is_file() {
@@ -163,9 +163,9 @@ pub fn open_phone_manager(layout: &RuntimeLayout, locale: &str) -> Result<(), St
         .creation_flags(CREATE_NO_WINDOW);
     cmd.spawn().map_err(|e| {
         if is_zh {
-            format!("打开 LarpPhone 管理窗口失败: {e}")
+            format!("打开 Vice Phone 管理窗口失败: {e}")
         } else {
-            format!("Failed to open LarpPhone Manager: {e}")
+            format!("Failed to open Vice Phone Manager: {e}")
         }
     })?;
     Ok(())

@@ -1060,7 +1060,7 @@ impl PhoneStreamState {
     }
 
     /// Publishes `larp_core::i18n::language()` into `LPST` `+48..64` even while the phone is closed,
-    /// so LarpPhone stays in sync with F10 language switches without waiting for the phone RT.
+    /// so Vice Phone stays in sync with F10 language switches without waiting for the phone RT.
     fn sync_status_locale(&mut self) {
         let locale = larp_core::i18n::language();
         if self.status_shm.is_none() && !self.status_init_attempted {

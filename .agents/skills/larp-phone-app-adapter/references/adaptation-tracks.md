@@ -1,4 +1,4 @@
-# LarpPhoneApp Adaptation Tracks
+# Vice Phone App Adaptation Tracks
 
 ---
 
@@ -23,7 +23,7 @@
 
 1. Place HTML/JS/CSS/WASM assets under `www/` (`www/index.html`).
 2. In `app.json`, set `"webapp": { "static_dir": "www", "url": "/index.html", "fps": 20 }`.
-3. LarpPhone serves `www/` at permanent Secure Context origin **`http://<app_id>.larpphone.local/`** (with MIME types and HTTP `Range` support for media). `localStorage`, `IndexedDB`, ES modules, and WebAudio all work out of the box and persist across upgrades inside `apps/<id>/data/webview2/`.
+3. Vice Phone serves `www/` at permanent Secure Context origin **`http://<app_id>.larpphone.local/`** (with MIME types and HTTP `Range` support for media). `localStorage`, `IndexedDB`, ES modules, and WebAudio all work out of the box and persist across upgrades inside `apps/<id>/data/webview2/`.
 4. Use `window.larpPhoneApp.onInput` / `onInputMode` / `onProfile` / `exit` / `toast`.
 
 ---

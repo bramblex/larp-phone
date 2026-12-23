@@ -1,4 +1,4 @@
-# LarpPhone 通知协议、原生胶囊 Overlay 与音乐/设置交互设计方案
+# Vice Phone 通知协议、原生胶囊 Overlay 与音乐/设置交互设计方案
 
 > 本文档定义 **App 通知协议**、**`larp` 原生单行长胶囊 Overlay（歌词 + 通知）**、**音乐 App 双 Tab 重组** 以及 **手机内置系统设置** 的完整架构与交互契约。
 
@@ -14,11 +14,11 @@
    - **原生胶囊 Overlay 视觉对齐**：直接复用 `larp` 自带 GDI 中文字体与 GPU Alpha 混合管线（原生兼容 HDR PQ / scRGB、3440×1440 超宽屏与 2x/3x 帧生成），渲染为深紫黑半透明圆角长胶囊（约 88% 不透明）+ 细霓虹粉/App 强调色描边 + 左侧强调色来源标（歌词为 Vice 粉 `♫`、通知为 App 强调色 `[App名]`、高优先级通知高亮日落金边框）。
    - **桌面管理窗同步换肤**：同步将 `manager_ui.html` 从旧版蓝灰后台风改为 GTA VI Leonida 暗黑霓虹风，消除两端割裂感。
 2. **开关职责彻底解耦**：
-   - **LarpPhone 系统设置（手机内置「设置」App / 管理页）**：控制总开关 **`overlay.enabled`**（是否显示游戏内 Overlay 胶囊）以及胶囊位置/大小/勿扰等系统项。
+   - **Vice Phone 系统设置（手机内置「设置」App / 管理页）**：控制总开关 **`overlay.enabled`**（是否显示游戏内 Overlay 胶囊）以及胶囊位置/大小/勿扰等系统项。
    - **音乐 App → 「设置」Tab（或管理页）**：控制 **`overlay.show_lyrics`**（是否通过顶部胶囊显示音乐歌词）。
    - 两者独立：关闭总开关后歌词和通知均不显示；开启总开关但关闭歌词后，平时不显歌词、仅在来 App 通知时弹出胶囊。
 3. **无打扰自动隐藏**：
-   - 当玩家举起手机打开 LarpPhone（`PhoneHome` / `AppActive`）时，游戏大屏胶囊**自动隐藏**，避免与手机画面重叠；放下手机或切回原生游戏画面（`Closed` / `Native`）时生效。
+   - 当玩家举起手机打开 Vice Phone（`PhoneHome` / `AppActive`）时，游戏大屏胶囊**自动隐藏**，避免与手机画面重叠；放下手机或切回原生游戏画面（`Closed` / `Native`）时生效。
 
 ---
 
@@ -117,7 +117,7 @@ else:
     4. **重新扫描本地曲库**：按 `A` 立即扫描
   - 按键：`↑ / ↓` 选设置项，`← / →` 或 `A` 修改，`LB / RB` 切回「播放器」Tab，`B` 返回手机主屏。
 
-### 4.2 手机内置「设置」App（LarpPhone 系统设置，3 Tab `LB/RB` 切换）
+### 4.2 手机内置「设置」App（Vice Phone 系统设置，3 Tab `LB/RB` 切换）
 
 手机桌面新增内置「设置」图标，按 `A` 进入 `screen-settings`。把所有适合在游戏内用手柄实时操作的配置（无需打字/选文件的项）全部收敛进来，按 **`LB / RB` 切换 3 个清爽 Tab**（与音乐 App 交互范式完全一致）：
 
@@ -163,4 +163,4 @@ else:
 - **`src/larp-phone/crates/larp-webview/src/sdk.js`**：`notify()` 补充 `silent` / `tag`。
 - **`src/larp-phone/src/`**：`config.rs`（`OverlayConfig`）、`phone.rs`（双 Tab 音乐交互、系统设置页、HUD 胶囊状态机）、`server.rs`（`POST /api/overlay/notify`）、`os_ui.html`、`manager_ui.html`。
 - **`src/larp/crates/larp-gpu/` + `larp-patch/`**：`overlay.rs`（`Place::PhoneHud` 单行胶囊渲染与锚点定位）、`phone_stream.rs`（`poll_hud_overlay()`）、`upstream.json` 与 `hooks.patch` 导出。
-- **验收标准**：协议与 SHM 单测绿灯；`larp` overlay 与 `phone_stream` 单测绿灯；管理页调整锚点/偏移/缩放实时生效；手机音乐设置开关歌词、系统设置开关 Overlay 互不干扰；举起 LarpPhone 时顶部胶囊自动隐藏。
+- **验收标准**：协议与 SHM 单测绿灯；`larp` overlay 与 `phone_stream` 单测绿灯；管理页调整锚点/偏移/缩放实时生效；手机音乐设置开关歌词、系统设置开关 Overlay 互不干扰；举起 Vice Phone 时顶部胶囊自动隐藏。

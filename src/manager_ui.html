@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>LarpPhone 应用与设置中心</title>
+<title>Vice Phone 应用与设置中心</title>
 <style>
   :root {
     --bg: #090710;
@@ -176,7 +176,7 @@
 <div class="wrap">
   <header>
     <h1>
-      <span class="brand-title">LARPPHONE</span>
+      <span class="brand-title">VICE PHONE</span>
       <span class="tag" id="st-state">state</span>
       <span class="tag green" id="st-origin">manager.larpphone.local</span>
     </h1>
@@ -239,7 +239,7 @@
   <div class="panel">
     <h2>
       <span data-i18n="ovHeading">🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）</span>
-      <span class="muted" data-i18n="ovSub">单行长胶囊 · 举起 LarpPhone 自动隐藏</span>
+      <span class="muted" data-i18n="ovSub">单行长胶囊 · 举起 Vice Phone 自动隐藏</span>
     </h2>
     <div class="ov-layout">
       <div>
@@ -302,7 +302,7 @@
 
   <div class="panel">
     <h2>
-      <span data-i18n="storeHeading">🛒 LarpPhoneApp 应用商店</span>
+      <span data-i18n="storeHeading">🛒 Vice Phone 应用商店</span>
       <div class="row">
         <input type="text" id="cfg-registry-url" style="width:340px" placeholder="registry.json URL">
         <button onclick="saveRegistryUrl()" data-i18n="btnSaveSource">保存源</button>
@@ -326,7 +326,7 @@
 
   <div class="panel">
     <h2>
-      <span data-i18n="appsHeading">📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
+      <span data-i18n="appsHeading">📱 已安装的 Vice Phone 应用（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）</span>
       <button onclick="apiPost('/api/apps/rescan').then(refreshAll)" data-i18n="btnRescanApps">重新扫描 apps/</button>
     </h2>
     <div class="row" style="margin-bottom:12px">
@@ -356,7 +356,7 @@ let storeEntries = null;
 
 const I18N = {
   'zh-CN': {
-    pageTitle: 'LarpPhone 管理中心',
+    pageTitle: 'Vice Phone 管理中心',
     langTitle: '界面语言（默认跟随游戏 / 系统）',
     langOptAuto: '语言: 自动(游戏/系统)',
     themeTitle: '手机壁纸主题',
@@ -383,7 +383,7 @@ const I18N = {
     btnNext: '下一首',
     btnRescan: '重新扫描',
     ovHeading: '🔔 游戏内歌词与通知胶囊（larp 原生 Overlay）',
-    ovSub: '单行长胶囊 · 举起 LarpPhone 自动隐藏',
+    ovSub: '单行长胶囊 · 举起 Vice Phone 自动隐藏',
     ovEnabled: '启用游戏内胶囊',
     ovShowLyrics: '显示音乐歌词（也可在手机音乐设置切换）',
     ovShowNotifs: '显示 App 通知',
@@ -404,7 +404,7 @@ const I18N = {
     ovPreviewTitle: '位置与大小示意',
     ovWatermark: 'GTA VI 游戏画面预览',
     ovPreviewText: '当前歌词 / App 通知',
-    storeHeading: '🛒 LarpPhoneApp 应用商店',
+    storeHeading: '🛒 Vice Phone 应用商店',
     btnSaveSource: '保存源',
     btnLoadStore: '刷新商店',
     storeHint: '点击「刷新商店」加载最新 .lpa 应用目录',
@@ -412,7 +412,7 @@ const I18N = {
     dropzoneHtml: '将 <b>.lpa</b> 应用包拖到此处，或点击选择文件（上限 256 MiB；升级自动保留 data/ 与 roms/）',
     installUrlPh: '或输入本地路径 / GitHub Release .lpa 下载 URL',
     btnInstallLpa: '安装 .lpa',
-    appsHeading: '📱 已安装 LarpPhoneApp（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）',
+    appsHeading: '📱 已安装的 Vice Phone 应用（拖拽或点按钮调整桌面排序，每页 3×4 共 12 格）',
     btnRescanApps: '重新扫描 apps/',
     appsDirLabel: '应用安装位置（apps_dir，留空使用默认目录）',
     appsDirPh: '留空使用默认 larp-phone/apps 目录',
@@ -425,7 +425,7 @@ const I18N = {
     toastTheme: '手机壁纸已切换并实时生效',
     toastLocale: '界面语言已切换并实时同步',
     pickMusicTitle: '选择本地音乐文件夹',
-    pickAppsTitle: '选择 LarpPhone 应用安装目录',
+    pickAppsTitle: '选择 Vice Phone 应用安装目录',
     toastAppsDirReset: '已恢复默认应用安装位置',
     toastAppsDirSaved: '已保存应用安装位置',
     toastMusicSaved: '音乐配置已保存',
@@ -476,7 +476,7 @@ const I18N = {
     },
   },
   'en-US': {
-    pageTitle: 'LarpPhone Manager',
+    pageTitle: 'Vice Phone Manager',
     langTitle: 'Display language (defaults to Game / OS)',
     langOptAuto: 'Lang: Auto (Game/OS)',
     themeTitle: 'Phone Wallpaper Theme',
@@ -503,7 +503,7 @@ const I18N = {
     btnNext: 'Next',
     btnRescan: 'Rescan',
     ovHeading: '🔔 In-Game Lyrics & Notification HUD (Native larp Overlay)',
-    ovSub: 'Single-line pill · Auto-hides when LarpPhone is raised',
+    ovSub: 'Single-line pill · Auto-hides when Vice Phone is raised',
     ovEnabled: 'Enable In-Game Overlay',
     ovShowLyrics: 'Show Music Lyrics (also toggleable in Phone Music Settings)',
     ovShowNotifs: 'Show App Notifications',
@@ -524,7 +524,7 @@ const I18N = {
     ovPreviewTitle: 'Position & Scale Preview',
     ovWatermark: 'GTA VI Game Viewport Preview',
     ovPreviewText: 'Current Lyric / App Notification',
-    storeHeading: '🛒 LarpPhoneApp Store',
+    storeHeading: '🛒 Vice Phone App Store',
     btnSaveSource: 'Save URL',
     btnLoadStore: 'Refresh Store',
     storeHint: 'Click "Refresh Store" to load the latest .lpa app catalog',
@@ -532,7 +532,7 @@ const I18N = {
     dropzoneHtml: 'Drag & drop a <b>.lpa</b> package here, or click to browse (max 256 MiB; upgrades preserve data/ & roms/)',
     installUrlPh: 'Or enter a local file path / GitHub Release .lpa download URL',
     btnInstallLpa: 'Install .lpa',
-    appsHeading: '📱 Installed LarpPhoneApps (Drag or click to reorder, 3×4 = 12 slots/page)',
+    appsHeading: '📱 Installed Vice Phone Apps (Drag or click to reorder, 3×4 = 12 slots/page)',
     btnRescanApps: 'Rescan apps/',
     appsDirLabel: 'App Install Location (apps_dir, leave blank for default)',
     appsDirPh: 'Leave blank to use default larp-phone/apps folder',
@@ -545,13 +545,13 @@ const I18N = {
     toastTheme: 'Wallpaper theme updated live',
     toastLocale: 'Language updated & synced live',
     pickMusicTitle: 'Select Local Music Folder',
-    pickAppsTitle: 'Select LarpPhone Apps Directory',
+    pickAppsTitle: 'Select Vice Phone Apps Directory',
     toastAppsDirReset: 'Reset to default apps folder',
     toastAppsDirSaved: 'Apps install folder saved',
     toastMusicSaved: 'Music settings saved',
     toastRegistrySaved: 'Store registry URL saved',
     toastOvSaved: 'Overlay settings saved & synced live',
-    testNotifTitle: 'LarpPhone Overlay Test',
+    testNotifTitle: 'Vice Phone Overlay Test',
     testNotifBody: (a) => 'Anchor ' + a + ' · Position & scale verified',
     toastTestSent: 'Test notification sent to game overlay',
     toastOrderSaved: 'Home order saved & synced live',
@@ -901,7 +901,7 @@ async function saveOverlayConfig() {
 
 async function sendTestNotification() {
   const res = await apiPost('/api/overlay/notify', {
-    app_name: 'LarpPhone',
+    app_name: 'Vice Phone',
     title: t().testNotifTitle,
     body: t().testNotifBody(anchorLabel(selectedOverlayAnchor)),
     priority: 'normal',

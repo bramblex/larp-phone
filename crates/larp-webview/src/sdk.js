@@ -1,4 +1,4 @@
-// Built-in `window.larpPhoneApp` SDK injected automatically by LarpPhone WebView2 runtime.
+// Built-in `window.larpPhoneApp` SDK injected automatically by Vice Phone WebView2 runtime.
 // All outbound calls bridge over Rust IPC -> `LarpPhoneCtrl` Named Pipe (100% immune to site CSP).
 (() => {
   if (window.larpPhoneApp) return;

@@ -274,7 +274,7 @@ impl RuntimeLayout {
     pub fn read_build_label(&self) -> String {
         let bt = self.larp_dir.join("BUILD.txt");
         let Ok(raw) = fs::read_to_string(bt) else {
-            return format!("LarpPhone v{}", env!("CARGO_PKG_VERSION"));
+            return format!("Vice Phone v{}", env!("CARGO_PKG_VERSION"));
         };
         if let Some(first) = raw.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
             // Compact label if it's the portable bundle header
@@ -290,7 +290,7 @@ impl RuntimeLayout {
             }
             return first.to_string();
         }
-        format!("LarpPhone v{}", env!("CARGO_PKG_VERSION"))
+        format!("Vice Phone v{}", env!("CARGO_PKG_VERSION"))
     }
 
     pub fn ensure_phone_config(&self) {

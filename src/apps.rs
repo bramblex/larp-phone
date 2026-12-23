@@ -14,7 +14,7 @@ use zip::ZipArchive;
 
 use crate::config::{PhoneConfig, ResolvedApp};
 
-/// Live control-pipe connection metadata for ephemeral/connected LarpPhoneApps.
+/// Live control-pipe connection metadata for ephemeral/connected Vice Phone Apps.
 #[derive(Clone, Debug, Default)]
 pub struct EphemeralAppMeta {
     pub display_name: Option<String>,
@@ -294,7 +294,7 @@ fn resolve_entry_cmd(app_dir: &Path, cmd: &str) -> String {
     }
 }
 
-/// Resolves all visible LarpPhoneApps across:
+/// Resolves all visible Vice Phone Apps across:
 /// 1. Installed `apps/<id>/app.json` (default `runtime = webapp`, explicit `runtime = native`)
 /// 2. Ephemeral live `LarpPhoneCtrl` apps connected without local installation
 pub fn resolve_all_apps(
@@ -542,7 +542,7 @@ pub fn install_lpa_bytes(
     }
     if manifest.min_phone_protocol > PHONE_PROTOCOL_VERSION {
         return Err(format!(
-            "应用要求 LarpPhone 协议版本 v{}，当前宿主版本为 v{}",
+            "应用要求 Vice Phone 协议版本 v{}，当前宿主版本为 v{}",
             manifest.min_phone_protocol, PHONE_PROTOCOL_VERSION
         ));
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal managed Python backend example for LarpPhoneApp (zero SHM / zero WS code!)."""
+"""Minimal managed Python backend example for Vice Phone App (zero SHM / zero WS code!)."""
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer

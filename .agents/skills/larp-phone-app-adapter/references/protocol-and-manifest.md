@@ -1,10 +1,10 @@
-# LarpPhone Protocol, `app.json` Manifest & `window.larpPhoneApp` Reference
+# Vice Phone Protocol, `app.json` Manifest & `window.larpPhoneApp` Reference
 
-Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bramblex/larp-phone`.
+Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bramblex/vice-phone`.
 
 ---
 
-## 1. Environment Variables Injected by LarpPhone
+## 1. Environment Variables Injected by Vice Phone
 
 | Variable | Example | Notes |
 |---|---|---|
@@ -12,7 +12,7 @@ Reflects `crates/larp-phone-protocol`, `crates/larp-webview`, and `src/` in `bra
 | `LARP_PHONE_FRAME_PIPE` | `\\.\pipe\LarpPhoneFrame` | Single-endpoint multi-instance Named Pipe (`LPH1` + `LPF1`) for all Apps. Omitted in `--mode login`. |
 | `LARP_PHONE_APP_ID` | `my-app` | App ID from `app.json`. |
 | `LARP_PHONE_WIDTH` / `LARP_PHONE_HEIGHT` | `512` / `1024` | Target framebuffer dimensions. |
-| `LARP_PHONE_LOCALE` | `zh-CN` \| `en-US` | Active LarpPhone display locale resolved from game (`larp` F10 / `settings.ini`), user override, or Windows OS UI language. |
+| `LARP_PHONE_LOCALE` | `zh-CN` \| `en-US` | Active Vice Phone display locale resolved from game (`larp` F10 / `settings.ini`), user override, or Windows OS UI language. |
 | `LARP_PHONE_APP_DIR` | `...\apps\my-app` | Installed app root directory. |
 | `LARP_PHONE_DATA_DIR` | `...\apps\my-app\data` | **Self-contained writable runtime dir** (preserved across `.lpa` upgrades). |
 | `WEBVIEW2_USER_DATA_FOLDER` | `...\apps\my-app\data\webview2` | Isolates WebView2 cookies/storage and shares them between `phone` and `login` modes. |
@@ -151,20 +151,20 @@ All apps (WebApps via `webapp-host` and explicit Native apps) use two physically
 ### Multi-App Performance Gating
 1. **Source stop**: Stop writing frames immediately on `LarpPhoneCtrl` `lifecycle: blur | suspend` (0% CPU, 0 bytes transferred).
 2. **Foreground direct write**: Only `app_id == active_app_id` writes directly into `Local\LarpPhoneStreamFB` next free slot (~0.3–0.5 ms per `512×1024` frame).
-3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, LarpPhone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
+3. **Grace discard & backpressure freeze**: Non-foreground frames within 500 ms blur grace are drained into a 64 KiB discard bucket (zero allocation); past 500 ms, Vice Phone pauses reading that pipe instance so the 4 MiB kernel buffer backpressure-freezes rogue producers until foregrounded again (zero reconnect).
 
 ### Control Plane (`LARP_PHONE_CTRL_PIPE`, NDJSON)
 - **Forward compatibility**: Both host and apps **MUST ignore unknown `type` values and unknown JSON fields**. Future additive host capabilities are advertised in `welcome.features` (alongside `welcome.host_version`, `welcome.input_mode`, and `welcome.settings`) without bumping `protocol_version: 1`.
-- **Live input mode (`input_mode_v1`)**: `welcome.input_mode` carries the initial device family (`"gamepad"` or `"kbm"`), and LarpPhone pushes `{"type":"input_mode","mode":"gamepad"|"kbm"}` whenever the player switches between controller and PC keyboard/mouse so apps can swap button prompts live.
-- **Live language parameter (`i18n_v1`)**: `welcome.locale` carries the initial resolved locale (`"zh-CN"` or `"en-US"`), `LARP_PHONE_LOCALE` is injected into app processes at launch, and LarpPhone pushes `{"type":"locale","locale":"zh-CN"|"en-US"}` whenever the player changes language in the game (F10 menu), Phone Settings, or Manager. Apps implement their own localization on top of this parameter.
+- **Live input mode (`input_mode_v1`)**: `welcome.input_mode` carries the initial device family (`"gamepad"` or `"kbm"`), and Vice Phone pushes `{"type":"input_mode","mode":"gamepad"|"kbm"}` whenever the player switches between controller and PC keyboard/mouse so apps can swap button prompts live.
+- **Live language parameter (`i18n_v1`)**: `welcome.locale` carries the initial resolved locale (`"zh-CN"` or `"en-US"`), `LARP_PHONE_LOCALE` is injected into app processes at launch, and Vice Phone pushes `{"type":"locale","locale":"zh-CN"|"en-US"}` whenever the player changes language in the game (F10 menu), Phone Settings, or Manager. Apps implement their own localization on top of this parameter.
 - **10 logical keys** over `input`: `"up" | "down" | "left" | "right" | "confirm" | "back" | "fn1" | "fn2" | "lb" | "rb"`; `phase`: `"press" | "repeat" | "release"`. PC KBM default mapping: `↑↓←→` / Mouse Wheel (`up`/`down`), `Enter` / `LMB` (`confirm`), `Backspace` / `RMB` (`back`), `R` (`fn1`), `F` (`fn2`), `Q` / `Mouse4` (`lb`), `E` / `Mouse5` (`rb`), `C` / `MMB` (`R3` system toggle + hold ≥ 550 ms force-exit).
-- **Shutdown**: LarpPhone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
+- **Shutdown**: Vice Phone sends `lifecycle: "terminate"`, waits up to `800 ms`, then terminates the Windows Job Object process tree.
 
 ---
 
 ## 5. CLI (`larp-phone.exe`)
 
-- `larp-phone.exe [--config <path>] [--always-open] [--open-ui]` — Run LarpPhone OS (built-in hidden WebView2 UI at `http://os.larpphone.local/os` + `FramePipeServer` on `\\.\pipe\LarpPhoneFrame`)
+- `larp-phone.exe [--config <path>] [--always-open] [--open-ui]` — Run Vice Phone OS (built-in hidden WebView2 UI at `http://os.larpphone.local/os` + `FramePipeServer` on `\\.\pipe\LarpPhoneFrame`)
 - `larp-phone.exe manager [--config <path>] [--port <p>]` — Open standalone desktop Manager WebView2 window (`http://manager.larpphone.local/`)
 - `larp-phone.exe webapp-host --manifest <app.json> [--mode phone|login]` — Run an isolated WebApp host instance
 - `larp-phone.exe app <list | install <path.lpa|url> | remove <id> | profile <list|use>>`

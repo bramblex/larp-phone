@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-/// Single-endpoint multi-instance Windows Named Pipe for all LarpPhoneApp video streams.
+/// Single-endpoint multi-instance Windows Named Pipe for all Vice Phone App video streams.
 pub const DEFAULT_FRAME_PIPE: &str = r"\\.\pipe\LarpPhoneFrame";
 
 /// Handshake packet sent once immediately after connecting to `LARP_PHONE_FRAME_PIPE`.

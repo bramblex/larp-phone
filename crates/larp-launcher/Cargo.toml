@@ -2,7 +2,7 @@
 name = "larp-launcher"
 version = "1.0.0-alpha.3"
 edition = "2024"
-description = "GTA VI + LarpPhone native WebView2 GUI Launcher (zero console window)"
+description = "GTA VI + Vice Phone native WebView2 GUI Launcher (zero console window)"
 license = "GPL-3.0-only"
 
 [[bin]]

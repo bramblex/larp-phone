@@ -2,14 +2,14 @@
 name: larp-phone-app-adapter
 description: >-
   Use this skill when building or adapting a web page, static H5 app, local Python/Node/exe web backend,
-  or native desktop app/emulator into a compliant LarpPhoneApp (.lpa) for LarpPhone (GTA VI in-game smartphone).
+  or native desktop app/emulator into a compliant Vice Phone App (.lpa) for Vice Phone (GTA VI in-game smartphone).
   Covers the default WebApp runtime (VirtualHost http://<app_id>.larpphone.local/, hidden system WebView2 streaming,
   window.larpPhoneApp SDK, managed local backend) and explicit native runtime over the unified LPH1/LPF1 Named Pipe.
 ---
 
-# LarpPhoneApp Adapter
+# Vice Phone App Adapter
 
-Build or adapt any web site, static H5 app, local HTTP backend (Python / Node / Go / Rust / `.exe`), or native emulator into a compliant **LarpPhoneApp** (`app.json` + `.lpa` ZIP bundle) for **LarpPhone** (`larp-phone.exe`).
+Build or adapt any web site, static H5 app, local HTTP backend (Python / Node / Go / Rust / `.exe`), or native emulator into a compliant **Vice Phone App** (`app.json` + `.lpa` ZIP bundle) for **Vice Phone** (`larp-phone.exe`).
 
 ## Reference Docs & Scripts
 
@@ -26,7 +26,7 @@ Read only the references needed for your chosen track:
 
 ### Step 1 — Pick the Right Runtime & Track (Web-First Default)
 
-In LarpPhone, **`runtime` defaults to `"webapp"`** — you write **ZERO streaming code, ZERO WebSocket boilerplate, and bundle ZERO browser/WebView executable**. `larp-phone.exe webapp-host` renders your UI in a hidden system WebView2 (`512×1024`), streams frames over the unified single-endpoint Named Pipe (`\\.\pipe\LarpPhoneFrame`), exposes a permanent port-free VirtualHost (`http://<app_id>.larpphone.local/`), injects `window.larpPhoneApp`, and manages your optional local backend inside a nested Windows Job Object.
+In Vice Phone, **`runtime` defaults to `"webapp"`** — you write **ZERO streaming code, ZERO WebSocket boilerplate, and bundle ZERO browser/WebView executable**. `larp-phone.exe webapp-host` renders your UI in a hidden system WebView2 (`512×1024`), streams frames over the unified single-endpoint Named Pipe (`\\.\pipe\LarpPhoneFrame`), exposes a permanent port-free VirtualHost (`http://<app_id>.larpphone.local/`), injects `window.larpPhoneApp`, and manages your optional local backend inside a nested Windows Job Object.
 
 | Track | `runtime` | Typical Source | Package Size | What You Ship |
 |---|---|---|---|---|
@@ -39,12 +39,12 @@ In LarpPhone, **`runtime` defaults to `"webapp"`** — you write **ZERO streamin
 
 ### Step 2 — Design the 10-Key UX & `app.json` Contract
 
-LarpPhone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`, `back`, `fn1`, `fn2`, `lb`, `rb`) directly without hijacking `B / Backspace`. System toggle (short press `R3` / `C` / Mouse Middle, sticky `prefer_phone_on_open`) and OS force-exit (`Hold R3 / C / Mouse Middle` ≥ 550 ms inside any App) are owned by LarpPhone and never forwarded. Apps receive live device-mode updates via `window.larpPhoneApp.inputMode` / `keyHints` / `onInputMode(...)` (or `LarpPhoneCtrl` `welcome.input_mode` & `input_mode` events).
+Vice Phone forwards **10 logical keys** (`up`, `down`, `left`, `right`, `confirm`, `back`, `fn1`, `fn2`, `lb`, `rb`) directly without hijacking `B / Backspace`. System toggle (short press `R3` / `C` / Mouse Middle, sticky `prefer_phone_on_open`) and OS force-exit (`Hold R3 / C / Mouse Middle` ≥ 550 ms inside any App) are owned by Vice Phone and never forwarded. Apps receive live device-mode updates via `window.larpPhoneApp.inputMode` / `keyHints` / `onInputMode(...)` (or `LarpPhoneCtrl` `welcome.input_mode` & `input_mode` events).
 
 1. **App ID** (`id`): ASCII slug `^[A-Za-z0-9_-]{1,64}$`, never `music`, `settings`, `os`, or `manager`.
 2. **VirtualHost Origin**: Static and local-backend WebApps automatically run at permanent port-free origin **`http://<app_id>.larpphone.local/`** (Secure Context enabled). Even when `backend.port = 0` allocates a fresh free port every run, `localStorage`, `IndexedDB`, `Cookies`, and sessions **never break**.
 3. **Root `back` action**: Call `window.larpPhoneApp.exit('user_back')` (or send `LarpPhoneCtrl` `exit` in native mode).
-4. **Login / desktop settings window**: Set `webapp.login_url` (e.g. `"https://..."` or `"/settings"`) so LarpPhone Manager renders **「打开登录/设置窗口」** sharing the exact same `apps/<id>/data/webview2` profile.
+4. **Login / desktop settings window**: Set `webapp.login_url` (e.g. `"https://..."` or `"/settings"`) so Vice Phone Manager renders **「打开登录/设置窗口」** sharing the exact same `apps/<id>/data/webview2` profile.
 5. **Settings schema**: Declare user-tunable fields in `settings_schema` (`string`, `number`, `bool`, `select`, `path`, `secret`). Use `webapp.reload_url_on_settings` when a setting alters `webapp.url` placeholders (`{{room_id}}`).
 
 ### Step 3 — Implement Using `window.larpPhoneApp` (or Native Dual Named Pipes)
@@ -61,7 +61,7 @@ For **Track 4 (Explicit Native)**:
 - Connect control plane via `LARP_PHONE_CTRL_PIPE` (`\\.\pipe\LarpPhoneCtrl`) using duplex file I/O (`OpenOptions::read(true).write(true)` + `PeekNamedPipe` on Windows) speaking newline-delimited JSON (NDJSON: `hello`/`welcome`/`input`/`input_mode`/`lifecycle`/`config_update`/`ping`/`pong`/`exit`). Handle `welcome.input_mode` and `{"type":"input_mode","mode":"gamepad"|"kbm"}` so your rendered key-hint HUD switches seamlessly between Gamepad and PC KBM labels.
 - Open `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) using standard file write APIs (`OpenOptions::write(true)` in Rust, `fs.openSync(pipe, 'w')` in Node, `open(pipe, 'wb', buffering=0)` in Python — **zero helper subprocess**).
 - Write 1 `LPH1` handshake (`"LPH1"` + `ver=1` + `flags=0` + `u16 app_id_len` + `app_id`), then `LPF1` frames (`"LPF1"` + `u16 w` + `u16 h` + `u8 fmt` + `u8 flags` + `u16 0` + `u32 len` + pixels).
-- **Stop producing frames immediately on `blur` / `suspend`** (LarpPhone drains 500 ms blur grace in a 64 KiB bucket, then backpressure-freezes rogue background streams).
+- **Stop producing frames immediately on `blur` / `suspend`** (Vice Phone drains 500 ms blur grace in a 64 KiB bucket, then backpressure-freezes rogue background streams).
 
 ### Step 4 — Validate Statically & End-to-End (Zero GTA VI Required)
 
@@ -74,7 +74,7 @@ For **Track 4 (Explicit Native)**:
    python <skill-dir>/scripts/mock_phone_verifier.py --manifest path/to/app.json --dump-png preview.png
    ```
    Automatically spawns `larp-phone.exe webapp-host` (for default WebApps) or `entry.cmd` (for explicit Native apps), verifies `LarpPhoneCtrl` NDJSON handshake, `ping`/`pong`, `config_update`, `LPH1` handshake, live `512×1024` `LPF1` frame stream, 10-key `input`, `blur` frame silence, and `terminate` cleanup, saving `preview.png` for visual inspection.
-3. **Install into LarpPhone**:
+3. **Install into Vice Phone**:
    ```powershell
    larp-phone.exe app install path/to/<id>.lpa --config path/to/larp-phone.json
    larp-phone.exe app list --config path/to/larp-phone.json
@@ -87,5 +87,5 @@ For **Track 4 (Explicit Native)**:
 - **Default `runtime` is `"webapp"`**: Omit `runtime` for WebApps; explicit `"runtime": "native"` is mandatory for native executables.
 - **Never write `Local\LarpPhoneStreamFB` directly**: All Apps stream exclusively through `LARP_PHONE_FRAME_PIPE` (`\\.\pipe\LarpPhoneFrame`) using `LPH1` + `LPF1`.
 - **Keep all writable state self-contained in `LARP_PHONE_DATA_DIR` (`apps/<id>/data`)**: Never write to `%APPDATA%` / `%LOCALAPPDATA%`, and never bundle `data/` inside `.lpa`. `.lpa` upgrades atomically preserve `apps/<id>/data/` and `apps/<id>/roms/`.
-- **Zero external browser assumptions**: Manager & login windows run inside LarpPhone's own WebView2 windows (`http://manager.larpphone.local/`, `http://<id>.larpphone.local/`).
+- **Zero external browser assumptions**: Manager & login windows run inside Vice Phone's own WebView2 windows (`http://manager.larpphone.local/`, `http://<id>.larpphone.local/`).
 - **Respect upstream licenses**: Always include `LICENSE` inside `.lpa`.

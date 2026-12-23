@@ -1,6 +1,6 @@
-# LarpPhone & LarpPhoneApp 最终架构方案（v2 定稿）
+# Vice Phone & Vice Phone App 最终架构方案（v2 定稿）
 
-> 本文档为 **LarpPhone**（GTA VI 游戏内手机宿主）与 **LarpPhoneApp**（应用生态协议）的最终定稿方案。全面移除 `phone-hub` / `plugin` 旧概念，不留过渡层，统一为 **单二进制 `larp-phone.exe` + 全链路内置系统 WebView2 + VirtualHost 无端口隔离 + 默认 WebApp 托管** 架构。
+> 本文档为 **Vice Phone**（GTA VI 游戏内手机宿主）与 **Vice Phone App**（应用生态协议）的最终定稿方案。全面移除 `phone-hub` / `plugin` 旧概念，不留过渡层，统一为 **单二进制 `larp-phone.exe` + 全链路内置系统 WebView2 + VirtualHost 无端口隔离 + 默认 WebApp 托管** 架构。
 
 ---
 
@@ -8,9 +8,9 @@
 
 | 概念 | 最终标准 |
 |---|---|
-| 品牌与宿主 | **LarpPhone** |
-| 应用与生态 | **LarpPhoneApp**（单数 App / 复数 Apps） |
-| GitHub 仓库 | `bramblex/larp-phone`（宿主 + `larp-patch/` + Skill）、`bramblex/larp-phone-apps`（应用商店与 `.lpa` 分发） |
+| 品牌与宿主 | **Vice Phone** |
+| 应用与生态 | **Vice Phone App**（单数 App / 复数 Apps） |
+| GitHub 仓库 | `bramblex/vice-phone`（宿主 + `larp-patch/` + Skill）、`bramblex/vice-phone-apps`（应用商店与 `.lpa` 分发） |
 | 本地目录 | 源码：`src\larp-phone\`、`src\larp-phone-apps\`、`src\apps\`；运行时：`runtime\Larp-Phone\` |
 | 纯单二进制宿主 | **`larp-phone.exe`**（唯一宿主可执行文件；默认运行手机 OS；内置子命令：`webapp-host` / `manager` / `app`；按 App 仍以独立子进程隔离） |
 | 应用清单与包格式 | **`app.json`**、**`.lpa`**（标准 ZIP 压缩包，上传上限 256 MiB） |
@@ -80,7 +80,7 @@ flowchart LR
 
 ### 核心原则 · 原生手机渲染决定输入归属
 
-**原生手机停止渲染的第一帧，游戏立即收回输入。** 只有游戏本身渲染了原生手机的渲染目标（Render Target，简称 RT），LarpPhone 才能替换画面并申请手机按键。应用存活、宿主心跳、WebView2 缓存帧、音乐、通知、管理窗口和上次使用记录都不能让手机自行获得输入。
+**原生手机停止渲染的第一帧，游戏立即收回输入。** 只有游戏本身渲染了原生手机的渲染目标（Render Target，简称 RT），Vice Phone 才能替换画面并申请手机按键。应用存活、宿主心跳、WebView2 缓存帧、音乐、通知、管理窗口和上次使用记录都不能让手机自行获得输入。
 
 这里以游戏收起手机后停止渲染该 RT 为前提。当前通过纹理尺寸（默认 512×1024）、配置的格式及渲染目标转为可读布局的事件识别它。若游戏更新后仍在后台绘制该纹理，或其他纹理也匹配，应修正 RT 识别，不能延长输入拦截来掩盖误判。
 
@@ -92,7 +92,7 @@ flowchart LR
 | 复制失败、退出、呈现失败或窗口失焦 | 撤销授权，放行游戏输入 | 不接受新的手机操作 |
 | 生成的中间帧 | 不驱动手机开关，不消耗或续期输入授权 | 保持原始帧的判断 |
 
-**界面记忆** 首次举起显示原生手机。游戏确认呈现 LarpPhone 桌面或 App 后，下次举起进入 LarpPhone 桌面。用 R3、C 或鼠标中键切回原生手机后，下次举起显示原生手机。主页 B 只让游戏收起手机，收起动画期间保持替换画面，下次仍进入 LarpPhone。子页面返回主页时先等待返回键松开，防止一次按键连续退两层。收起、掉帧、管理窗保存配置和独立调试均不改变记录。记录单独存放在配置目录的 `larp-phone.last-ui`，不提供默认启动开关，也不控制宿主进程是否运行。
+**界面记忆** 首次举起显示原生手机。游戏确认呈现 Vice Phone 桌面或 App 后，下次举起进入 Vice Phone 桌面。用 R3、C 或鼠标中键切回原生手机后，下次举起显示原生手机。主页 B 只让游戏收起手机，收起动画期间保持替换画面，下次仍进入 Vice Phone。子页面返回主页时先等待返回键松开，防止一次按键连续退两层。收起、掉帧、管理窗保存配置和独立调试均不改变记录。记录单独存放在配置目录的 `larp-phone.last-ui`，不提供默认启动开关，也不控制宿主进程是否运行。
 
 **实现与时序**
 
@@ -105,7 +105,7 @@ flowchart LR
 
 ### 五项核心设计约束
 
-1. **LarpPhone 自身完全不再手绘 UI**：
+1. **Vice Phone 自身完全不再手绘 UI**：
    - 彻底删除 `src/render.rs`，移除 `tiny-skia` 与 `ab_glyph` 依赖。
    - 游戏内手机 OS 界面（3×4 主屏、应用图标与角标、状态栏、内置音乐播放器、`.lrc` + `symphonia` 内嵌歌词、加载态、Toast/通知/强退环）全部由主进程内置 WebView2 渲染 `src/os_ui.html`（`http://os.larpphone.local/`）推流。
    - **零冗余开销**：`CLOSED` / `NATIVE` / `APP_ACTIVE`（App 正常出帧且无系统浮层）期间，内置 OS WebView2 采集自动休眠（0% 采帧开销），直接将前台 App 的 `LPF1` 帧流写入 `LarpPhoneStreamFB`；仅在 App 前台弹出短暂 Toast / 通知 / 长按强退进度条时，切透明背景采集一帧做轻量 BGRA alpha 叠加，消失即停采。
@@ -281,7 +281,7 @@ src/larp-phone/
     ├── frame_pipe.rs                    # 单入口多实例 FramePipeServer（前台直写 StreamFB / 64 KiB 丢弃桶 / 超宽限反压冻结）
     ├── os_ui.html                       # 游戏内手机 OS 前端（3x4 主屏 / 音乐+内嵌歌词 / 加载 / 透明浮层）
     ├── manager_ui.html                  # 桌面管理配置窗前端（App 商店 / 拖拽 .lpa / 音乐设置 / Profile 编辑）
-    ├── config.rs / apps.rs / phone.rs   # LarpPhone 状态机、11 键输入、默认 webapp 调度、Job Object 托管
+    ├── config.rs / apps.rs / phone.rs   # Vice Phone 状态机、11 键输入、默认 webapp 调度、Job Object 托管
     └── input.rs / music.rs / server.rs  # 纯 XInput+键盘、音乐引擎（含 symphonia 内嵌歌词）、内部 HTTP+WS 服务
 ```
 
@@ -290,9 +290,9 @@ src/larp-phone/
 ## 6. 实施计划（签字即开干）
 
 1. **阶段 1 — Workspace 与共享内核**：搭建 `larp-phone-protocol`（`LPS1`/`LPST` + `LPH1`/`LPF1` Frame Pipe 编解码与客户端）+ `larp-webview`（PAC VirtualHost 静态/HTTP+WS+Range 反代、`BackendSupervisor` 端口/探针/嵌套 Job、隐形 WebView2 经 `LARP_PHONE_FRAME_PIPE` 推流且 `blur`/`suspend` 自动停采、`window.larpPhoneApp` SDK、桌面 `manager` 窗），跑通单元测试。
-2. **阶段 2 — `larp-phone.exe` 全量重构**：合并为纯单二进制（`webapp-host` / `manager` / `app` 子命令，彻底移除 `phone-shm-sink.exe` / `shm-sink` 与每 App 独立 SHM）；落地单入口多实例 `FramePipeServer`（前台唯一流直写 `StreamFB` + 非前台 64 KiB 零分配丢弃 + 超宽限反压冻结）；删除 `src/render.rs`、`tiny-skia`、`ab_glyph`，接入 `os_ui.html`（3×4 主屏 + 音乐 + 内嵌歌词 + 透明按需浮层）与 `manager_ui.html`（100% 自有 WebView2 窗，彻底移除外部浏览器调用）；全量代码/API/配置切换为 `LarpPhone` / `LarpPhoneApp` / `app.json` / `.lpa` / `apps/`。
+2. **阶段 2 — `larp-phone.exe` 全量重构**：合并为纯单二进制（`webapp-host` / `manager` / `app` 子命令，彻底移除 `phone-shm-sink.exe` / `shm-sink` 与每 App 独立 SHM）；落地单入口多实例 `FramePipeServer`（前台唯一流直写 `StreamFB` + 非前台 64 KiB 零分配丢弃 + 超宽限反压冻结）；删除 `src/render.rs`、`tiny-skia`、`ab_glyph`，接入 `os_ui.html`（3×4 主屏 + 音乐 + 内嵌歌词 + 透明按需浮层）与 `manager_ui.html`（100% 自有 WebView2 窗，彻底移除外部浏览器调用）；全量代码/API/配置切换为 `Vice Phone` / `Vice Phone App` / `app.json` / `.lpa` / `apps/`。
 3. **阶段 3 — 应用全量迁移与三模式实测**：
    - `x-phone`、`tiktok-phone`、`bili-live` 转为纯声明式零 `.exe` `.lpa`（~10 KB）并全面迁移至 `window.larpPhoneApp`；
    - `gba-emu` 使用 `app.json`（显式 `"runtime": "native"`）+ `LARP_PHONE_CTRL_PIPE` + `LARP_PHONE_FRAME_PIPE`（零 `shm-sink`、零 Win32 SHM FFI）并打包 `.lpa`；`hongguo`、`hghub` 均为默认 `"runtime": "webapp"`（托管 Node / 混合 Rust API 后端）；
    - 新增纯静态 H5 示例 + Python 本地后端示例，端到端验证固定 Origin `http://<app_id>.larpphone.local/` 跨端口保留 Session、多 App 切换零后台开销与违规推流反压冻结、10 键控制与退出零残留。
-4. **阶段 4 — Skill、校验脚本、工作区工具链与发布**：更新 `.agents/skills/larp-phone-app-adapter/`（`validate_lpa.py`、`mock_phone_verifier.py`）、`tools/launch-gta6.ps1`、`tools/build-bundle.ps1`、`tools/build-app-registry.ps1`、`AGENTS.md`、`README.md`，编译同步运行时，推送 `bramblex/larp-phone` 与 `bramblex/larp-phone-apps` 并更新 Releases。
+4. **阶段 4 — Skill、校验脚本、工作区工具链与发布**：更新 `.agents/skills/larp-phone-app-adapter/`（`validate_lpa.py`、`mock_phone_verifier.py`）、`tools/launch-gta6.ps1`、`tools/build-bundle.ps1`、`tools/build-app-registry.ps1`、`AGENTS.md`、`README.md`，编译同步运行时，推送 `bramblex/vice-phone` 与 `bramblex/vice-phone-apps` 并更新 Releases。

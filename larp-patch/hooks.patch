@@ -11,10 +11,10 @@ index 0f20efe23..067e4f765 100644
 +static PHONE_INPUT_LEASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +static PHONE_WHEEL_UP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +static PHONE_WHEEL_DOWN_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-+/// Last active input device kind reported to LarpPhone (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
++/// Last active input device kind reported to Vice Phone (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
 +static PHONE_LAST_INPUT_KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +
-+/// Records a raw `WM_MOUSEWHEEL` delta swallowed while LarpPhone input hijack is active.
++/// Records a raw `WM_MOUSEWHEEL` delta swallowed while Vice Phone input hijack is active.
 +pub fn record_phone_wheel(delta: i32) {
 +    if delta > 0 {
 +        PHONE_WHEEL_UP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -184,7 +184,7 @@ index 455817960..5ad0098ab 100644
 -const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
 +const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::PhoneHud];
 +
-+/// Layout & accent settings for the single-line LarpPhone HUD capsule (`Place::PhoneHud`).
++/// Layout & accent settings for the single-line Vice Phone HUD capsule (`Place::PhoneHud`).
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub(crate) struct PhoneHudLayout {
 +    pub anchor: u8,
@@ -229,13 +229,13 @@ index 455817960..5ad0098ab 100644
      take_away(Place::Top);
  }
  
-+/// Shows the single-line LarpPhone HUD capsule (lyrics / notification) with live anchor + offset + scale.
++/// Shows the single-line Vice Phone HUD capsule (lyrics / notification) with live anchor + offset + scale.
 +pub(crate) fn show_phone_hud(panel: Panel, layout: PhoneHudLayout) {
 +    *PHONE_HUD_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = layout;
 +    put(Place::PhoneHud, panel);
 +}
 +
-+/// Hides the LarpPhone HUD capsule.
++/// Hides the Vice Phone HUD capsule.
 +pub(crate) fn hide_phone_hud() {
 +    take_away(Place::PhoneHud);
 +}
@@ -493,7 +493,7 @@ index 455817960..5ad0098ab 100644
 +    }
 +}
 +
-+/// Renders a single-line LarpPhone-styled translucent dark-glass pill capsule with anti-aliased
++/// Renders a single-line Vice Phone-styled translucent dark-glass pill capsule with anti-aliased
 +/// rounded ends, a smooth accent rim, and proportional bold Microsoft YaHei typography.
 +fn raster_phone_capsule(panel: &Panel, scale: f32, accent: [u8; 3]) -> Picture {
 +    let font_px = (22.0 * scale).round().clamp(14.0, 72.0) as u32;
@@ -755,7 +755,7 @@ index 455817960..5ad0098ab 100644
 +            rows: vec![Row {
 +                band: Band::Plain,
 +                spans: vec![
-+                    Span { column: 0, text: "[LarpPhone]".into(), tone: Tone::Rgb([255, 46, 147]) },
++                    Span { column: 0, text: "[Vice Phone]".into(), tone: Tone::Rgb([255, 46, 147]) },
 +                    Span { column: 12, text: "测试通知 · Hello GTA VI".into(), tone: Tone::Heading },
 +                ],
 +            }],
@@ -837,11 +837,11 @@ index 90bc69284..9ad08712b 100644
  const HISTORY: usize = 32;
  const POLL: Duration = Duration::from_millis(8);
  
-+/// Pad buttons exclusively masked while Phone Hub is active (LT/RT and analog sticks pass through).
++/// Pad buttons exclusively masked while Vice Phone is active (LT/RT and analog sticks pass through).
 +const PHONE_HIJACK_PAD_MASK: u32 =
 +    A | B | X | Y | UP | DOWN | LEFT | RIGHT | LEFT_SHOULDER | RIGHT_SHOULDER | RIGHT_STICK;
 +
-+/// Keyboard virtual keys exclusively masked while Phone Hub is active (PC native-phone aligned).
++/// Keyboard virtual keys exclusively masked while Vice Phone is active (PC native-phone aligned).
 +const fn is_phone_hijack_vk(vk: u8) -> bool {
 +    matches!(
 +        vk,
@@ -855,7 +855,7 @@ index 90bc69284..9ad08712b 100644
 +            | b'F' /* Fn2 -> Y */
 +            | b'Q' /* LB */
 +            | b'E' /* RB */
-+            | b'C' /* R3 / Right Stick Click (LarpPhone toggle + hold force-exit) */
++            | b'C' /* R3 / Right Stick Click (Vice Phone toggle + hold force-exit) */
 +    )
 +}
 +

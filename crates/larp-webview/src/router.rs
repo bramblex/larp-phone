@@ -263,7 +263,7 @@ fn proxy_to_backend(
     ) {
         Ok(s) => s,
         Err(err) => {
-            let body = format!("LarpPhone VirtualHost: backend on 127.0.0.1:{backend_port} unreachable ({err})");
+            let body = format!("Vice Phone VirtualHost: backend on 127.0.0.1:{backend_port} unreachable ({err})");
             let resp = format!(
                 "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()

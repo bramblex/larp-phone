@@ -494,7 +494,7 @@ async fn api_overlay_notify(
         .unwrap_or(HudPriority::Normal);
     let _ = shared.cmd_tx.send(PhoneCommand::PushNotification {
         app_id: req.app_id,
-        app_name: req.app_name.unwrap_or_else(|| "LarpPhone".to_string()),
+        app_name: req.app_name.unwrap_or_else(|| "Vice Phone".to_string()),
         title: req.title,
         body: req.body,
         priority,

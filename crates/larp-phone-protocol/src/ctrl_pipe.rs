@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
-/// Single-endpoint multi-instance duplex Windows Named Pipe for all LarpPhoneApp control messages (NDJSON).
+/// Single-endpoint multi-instance duplex Windows Named Pipe for all Vice Phone App control messages (NDJSON).
 pub const DEFAULT_CTRL_PIPE: &str = r"\\.\pipe\LarpPhoneCtrl";
 
 const WIN32_ERROR_PIPE_BUSY: i32 = 231;

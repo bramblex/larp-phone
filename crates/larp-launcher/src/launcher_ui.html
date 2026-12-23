@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Grand Theft Auto VI · LarpPhone Launcher</title>
+<title>Grand Theft Auto VI · Vice Phone Launcher</title>
 <style>
   :root {
     --bg: #0c0a14;
@@ -326,7 +326,7 @@
   <header class="hero">
     <div>
       <div class="brand-title">GRAND THEFT AUTO VI</div>
-      <div class="brand-sub" id="brand-sub">LarpPhone 启动器 · Leonida 原生 WebView2</div>
+      <div class="brand-sub" id="brand-sub">Vice Phone 启动器 · Leonida 原生 WebView2</div>
     </div>
     <div class="hero-right">
       <select class="lang-select" id="lang-select" title="Language">
@@ -382,7 +382,7 @@
       </label>
       <label class="chk">
         <input type="checkbox" id="chk-phone" checked />
-        <span id="lbl-phone">随游戏自动启动 LarpPhone</span>
+        <span id="lbl-phone">随游戏自动启动 Vice Phone</span>
       </label>
     </div>
   </section>
@@ -390,7 +390,7 @@
   <section class="actions">
     <button class="btn btn-primary" id="btn-launch" disabled>▶ 启动游戏</button>
     <div class="btn-sub-row">
-      <button class="btn btn-sec" id="btn-manager">📱 LarpPhone 管理窗口</button>
+      <button class="btn btn-sec" id="btn-manager">📱 Vice Phone 管理窗口</button>
       <button class="btn btn-sec" id="btn-shortcut">🖥️ 创建桌面图标</button>
     </div>
   </section>
@@ -417,7 +417,7 @@
 
   const I18N = {
     'zh-CN': {
-      brandSub: 'LarpPhone 启动器 · Leonida 原生 WebView2',
+      brandSub: 'Vice Phone 启动器 · Leonida 原生 WebView2',
       optLangAuto: '自动',
       countdownHint: '点击窗口任意位置取消倒计时',
       countdownText: (sec, preset) => `${sec} 秒后自动按上次预设启动（${preset}）`,
@@ -434,19 +434,19 @@
       tagX: '高规格',
       descX: '更高主机目标规格，适合大显存显卡尝试。',
       lblSkipIntro: '跳过开场直达主菜单 (-skipToIIS)',
-      lblPhone: '随游戏自动启动 LarpPhone',
+      lblPhone: '随游戏自动启动 Vice Phone',
       btnLaunching: '正在启动游戏...',
       btnRunning: '游戏正在运行中',
       btnNeedDir: '请先选择 GTA VI 游戏目录',
       btnLaunchCountdown: (sec, preset) => `▶ 继续上次启动（${sec}s · ${preset}）`,
       btnLaunch: (preset) => `▶ 启动游戏（${preset}）`,
-      btnManager: '📱 LarpPhone 管理窗口',
+      btnManager: '📱 Vice Phone 管理窗口',
       scMatches: '✓ 桌面图标已创建（点击重建）',
       scElsewhere: '🖥️ 更新桌面图标指向当前目录',
       scCreate: '🖥️ 一键创建桌面图标',
     },
     'en-US': {
-      brandSub: 'LarpPhone Launcher · Leonida Native WebView2',
+      brandSub: 'Vice Phone Launcher · Leonida Native WebView2',
       optLangAuto: 'Auto',
       countdownHint: 'Click anywhere in window to cancel',
       countdownText: (sec, preset) => `Auto-launching last preset (${preset}) in ${sec}s`,
@@ -463,13 +463,13 @@
       tagX: 'High Spec',
       descX: 'Higher console target profile for high-VRAM GPUs.',
       lblSkipIntro: 'Skip intro directly to menu (-skipToIIS)',
-      lblPhone: 'Auto-launch LarpPhone with game',
+      lblPhone: 'Auto-launch Vice Phone with game',
       btnLaunching: 'Launching Game...',
       btnRunning: 'Game Is Running',
       btnNeedDir: 'Select GTA VI Game Folder First',
       btnLaunchCountdown: (sec, preset) => `▶ Resume Last Preset (${sec}s · ${preset})`,
       btnLaunch: (preset) => `▶ Launch Game (${preset})`,
-      btnManager: '📱 LarpPhone Manager',
+      btnManager: '📱 Vice Phone Manager',
       scMatches: '✓ Desktop Shortcut Ready (Rebuild)',
       scElsewhere: '🖥️ Update Desktop Shortcut Target',
       scCreate: '🖥️ Create Desktop Shortcut',
@@ -579,7 +579,7 @@
     $('lbl-phone').textContent = t.lblPhone;
     $('btn-manager').textContent = t.btnManager;
 
-    $('ver-pill').textContent = state.build_label || 'LarpPhone Launcher';
+    $('ver-pill').textContent = state.build_label || 'Vice Phone Launcher';
 
     const dirEl = $('game-dir');
     if (state.game_dir) {

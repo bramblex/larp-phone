@@ -4,7 +4,7 @@
 
 ## 1. `512×1024` Portrait 10-Key UX Rules (Dual Gamepad + PC KBM/Mouse)
 
-LarpPhone normalizes **both Gamepad and PC Keyboard/Mouse** into the exact same 10 logical keys. Apps MUST support both input devices seamlessly — including dynamic button-prompt switching via `inputMode` / `onInputMode`:
+Vice Phone normalizes **both Gamepad and PC Keyboard/Mouse** into the exact same 10 logical keys. Apps MUST support both input devices seamlessly — including dynamic button-prompt switching via `inputMode` / `onInputMode`:
 
 | Logical Key | Gamepad | PC Keyboard & Mouse | Expected Semantics |
 |---|---|---|---|
@@ -17,7 +17,7 @@ LarpPhone normalizes **both Gamepad and PC Keyboard/Mouse** into the exact same 
 | `lb` | `LB` | `Q` or **Mouse4 (`XButton1`)** | Prev tab/page / rewind / GBA `L` |
 | `rb` | `RB` | `E` or **Mouse5 (`XButton2`)** | Next tab/page / forward / GBA `R` |
 
-*(System keys owned by LarpPhone and never forwarded: short press **`R3` / `C` / Middle Mouse (`MMB`)** toggles LarpPhone on/off with sticky persistence; **Hold `R3` / `C` / `MMB`** ≥ 550 ms inside any App force-exits back to LarpPhone home desktop. `B / Backspace / RMB` is never hijacked so apps can use short/long `back` freely. `WASD`, `Space`, `Shift`, and mouse look remain with GTA VI.)*
+*(System keys owned by Vice Phone and never forwarded: short press **`R3` / `C` / Middle Mouse (`MMB`)** toggles Vice Phone on/off with sticky persistence; **Hold `R3` / `C` / `MMB`** ≥ 550 ms inside any App force-exits back to Vice Phone home desktop. `B / Backspace / RMB` is never hijacked so apps can use short/long `back` freely. `WASD`, `Space`, `Shift`, and mouse look remain with GTA VI.)*
 
 ### Dual-Device Hint Bar & Mouse Ergonomics
 - **Dynamic button prompts (REQUIRED for any UI displaying key hints)**:
@@ -41,7 +41,7 @@ LarpPhone normalizes **both Gamepad and PC Keyboard/Mouse** into the exact same 
 2. **Audio focus**:
    - WebApps with `auto_audio_focus: true` handle `<video>/<audio>` automatically; custom audio engines call `window.larpPhoneApp.audioFocus('acquire' | 'release')`.
 3. **Graceful termination & Job Object**:
-   - LarpPhone binds every spawned app (and `webapp-host` binds its local backend in a nested Job Object) with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Flush state within **`800 ms`** on `lifecycle: "terminate"`.
+   - Vice Phone binds every spawned app (and `webapp-host` binds its local backend in a nested Job Object) with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Flush state within **`800 ms`** on `lifecycle: "terminate"`.
 
 ---
 

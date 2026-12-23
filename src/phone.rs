@@ -1101,7 +1101,7 @@ pub fn run_phone_loop(
                     } else if let Some(e) = resolved_entry {
                         e.name.clone()
                     } else {
-                        "LarpPhone".to_string()
+                        "Vice Phone".to_string()
                     };
                     let accent_rgb = accent
                         .as_deref()
@@ -1269,7 +1269,7 @@ pub fn run_phone_loop(
                     );
                     show_toast(
                         &mut toast,
-                        tr(active_locale, "已强制返回 LarpPhone 桌面", "Returned to LarpPhone Home").into(),
+                        tr(active_locale, "已强制返回 Vice Phone 桌面", "Returned to Vice Phone Home").into(),
                         1500,
                     );
                 }
@@ -1381,7 +1381,7 @@ pub fn run_phone_loop(
 
         // 5. Render & publish via built-in WebView2 OS UI or active App FramePipeServer
         // Observe all transitions, including desktop Back and manager commands.
-        // Only an acknowledged LarpPhone frame counts as use of the replacement UI.
+        // Only an acknowledged Vice Phone frame counts as use of the replacement UI.
         if !opts.always_open && visibility == NativeVisibility::Open {
             remember_ui(&last_ui_path, &mut last_larp, state, frame_coord.input_acknowledged());
         }
@@ -1570,7 +1570,7 @@ pub fn run_phone_loop(
             }
         }
 
-        // 5b. Sync native game overlay (`Local\LarpPhoneHud`) — hidden while LarpPhone is open,
+        // 5b. Sync native game overlay (`Local\LarpPhoneHud`) — hidden while Vice Phone is open,
         // except live preview when the user is actively adjusting Overlay in Settings -> Overlay tab.
         if let Some(ref mut hw) = hud_writer {
             if last_hud_packet.is_none()
@@ -2206,7 +2206,7 @@ fn build_hud_packet(
     let offset_x = ov.offset_x.clamp(-1200, 1200);
     let offset_y = ov.offset_y.clamp(-1200, 1200);
 
-    // Hide the game-screen capsule whenever LarpPhone is open, except while tuning Overlay in Settings
+    // Hide the game-screen capsule whenever Vice Phone is open, except while tuning Overlay in Settings
     if !ov.enabled || (phone_open && !live_preview) {
         return HudOverlayPacket {
             visible: false,
@@ -2288,8 +2288,8 @@ fn build_hud_packet(
             tag: "♫".to_string(),
             line1: tr(
                 locale,
-                "LarpPhone 胶囊位置与大小预览",
-                "LarpPhone HUD Position & Scale Preview",
+                "Vice Phone 胶囊位置与大小预览",
+                "Vice Phone HUD Position & Scale Preview",
             )
             .to_string(),
             line2: String::new(),
@@ -2869,7 +2869,7 @@ fn build_home_tiles(resolved: &[ResolvedApp], locale: &str) -> Vec<OsTileDto> {
     tiles.push(OsTileDto {
         id: "settings".into(),
         name: tr(locale, "设置", "Settings").into(),
-        subtitle: tr(locale, "LarpPhone 设置", "LarpPhone Settings").into(),
+        subtitle: tr(locale, "Vice Phone 设置", "Vice Phone Settings").into(),
         accent: "#64748b".into(),
         runtime: AppRuntime::Webapp,
         has_icon: false,

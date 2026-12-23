@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zero-GTA6 end-to-end Dual Named Pipe verifier for LarpPhoneApps (WebApp & Native).
+Zero-GTA6 end-to-end Dual Named Pipe verifier for Vice Phone Apps (WebApp & Native).
 Pure Python 3 stdlib (zero external packages required).
 
 Verifies BOTH channels cleanly isolated:
@@ -456,7 +456,7 @@ def find_larp_phone_exe(override: str | None) -> Path | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Mock LarpPhone Dual Named Pipe verifier (Ctrl NDJSON + LPH1/LPF1)")
+    parser = argparse.ArgumentParser(description="Mock Vice Phone Dual Named Pipe verifier (Ctrl NDJSON + LPH1/LPF1)")
     parser.add_argument("--manifest", help="Path to app.json (spawns WebApp host or native app automatically)")
     parser.add_argument("--phone-exe", help="Path to larp-phone.exe (auto-detected for webapp runtime)")
     parser.add_argument("--wait-only", action="store_true", help="Do not spawn; wait for app to connect")
@@ -481,7 +481,7 @@ def main() -> int:
 
     ctrl_srv = MockCtrlPipeServer(ctrl_pipe)
     frame_srv = MockFramePipeServer(frame_pipe)
-    print(f"[INFO] Mock LarpPhone ready | Ctrl Pipe: {ctrl_pipe} | Frame Pipe: {frame_pipe}")
+    print(f"[INFO] Mock Vice Phone ready | Ctrl Pipe: {ctrl_pipe} | Frame Pipe: {frame_pipe}")
 
     child: subprocess.Popen[bytes] | None = None
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None

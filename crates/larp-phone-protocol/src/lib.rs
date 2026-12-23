@@ -498,9 +498,9 @@ pub struct LpstStatus {
     pub width: u32,
     pub height: u32,
     pub dxgi_format: u32,
-    /// Monotonic count of upward mouse-wheel ticks swallowed while LarpPhone hijack is active (`+36..40`).
+    /// Monotonic count of upward mouse-wheel ticks swallowed while Vice Phone hijack is active (`+36..40`).
     pub wheel_up_seq: u32,
-    /// Monotonic count of downward mouse-wheel ticks swallowed while LarpPhone hijack is active (`+40..44`).
+    /// Monotonic count of downward mouse-wheel ticks swallowed while Vice Phone hijack is active (`+40..44`).
     pub wheel_down_seq: u32,
     /// Last active input device reported by `larp` (`0 = unknown`, `1 = kbm`, `2 = gamepad`, `+44..48`).
     pub last_input_kind: u32,
@@ -559,7 +559,7 @@ impl LpstStatus {
     }
 }
 
-/// Active player input device family advertised to LarpPhoneApps for live button-prompt switching.
+/// Active player input device family advertised to Vice Phone Apps for live button-prompt switching.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputDeviceMode {
@@ -587,7 +587,7 @@ impl InputDeviceMode {
     }
 }
 
-/// Optional LarpPhoneApp capabilities declared in `app.json` or `LarpPhoneCtrl` `hello`.
+/// Optional Vice Phone App capabilities declared in `app.json` or `LarpPhoneCtrl` `hello`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppCapabilities {
     #[serde(default)]
@@ -618,7 +618,7 @@ impl AppCapabilities {
     }
 }
 
-/// The 10 standardized logical keys forwarded to LarpPhoneApps (system toggle R3/H is never forwarded).
+/// The 10 standardized logical keys forwarded to Vice Phone Apps (system toggle R3/H is never forwarded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogicalKey {
@@ -650,7 +650,7 @@ pub enum AudioFocusAction {
     Release,
 }
 
-/// Messages sent from LarpPhone -> App over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
+/// Messages sent from Vice Phone -> App over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
 /// Clients MUST ignore unknown `type` values and unknown JSON fields for forward compatibility.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -695,7 +695,7 @@ pub enum PhoneToAppMessage {
     },
 }
 
-/// Messages sent from App -> LarpPhone over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
+/// Messages sent from App -> Vice Phone over `LarpPhoneCtrl` duplex NDJSON Named Pipe.
 /// Host MUST ignore unknown `type` values and unknown JSON fields for forward compatibility.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -796,7 +796,7 @@ fn default_ready_timeout_ms() -> u64 {
     15_000
 }
 
-/// Runtime execution model for a LarpPhoneApp.
+/// Runtime execution model for a Vice Phone App.
 /// Defaults to `WebApp`; only apps explicitly declaring `"runtime": "native"` use native direct-SHM execution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -927,7 +927,7 @@ pub struct AppEntrySpec {
     pub env: BTreeMap<String, String>,
 }
 
-/// Schema-driven setting field types rendered in the LarpPhone Manager UI.
+/// Schema-driven setting field types rendered in the Vice Phone Manager UI.
 /// Unknown future field types deserialize into `Unknown` so older hosts never reject newer manifests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1042,7 +1042,7 @@ pub enum AppSource {
     Ephemeral,
 }
 
-/// Static remote catalog entry (`registry.json` in `bramblex/larp-phone-apps`).
+/// Static remote catalog entry (`registry.json` in `bramblex/vice-phone-apps`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RegistryEntry {
     pub id: String,

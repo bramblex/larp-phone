@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Static validator for LarpPhone `app.json` manifests and `.lpa` ZIP packages.
+Static validator for Vice Phone `app.json` manifests and `.lpa` ZIP packages.
 Zero third-party dependencies (Python 3 stdlib only).
 
 Usage:
@@ -405,7 +405,7 @@ def validate_manifest_file(mf_path: Path, rep: Report) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate LarpPhone app.json or .lpa package")
+    parser = argparse.ArgumentParser(description="Validate Vice Phone app.json or .lpa package")
     parser.add_argument("target", help="Path to .lpa file, app directory, or app.json")
     parser.add_argument("--allow-no-license", action="store_true")
     args = parser.parse_args()

@@ -262,9 +262,9 @@ impl InputPoller {
             }
             InputMode::HubHome | InputMode::AppActive => {
                 // System toggle key R3 / H:
-                // - In HubHome: release after a local press exits LarpPhone back to native phone.
+                // - In HubHome: release after a local press exits Vice Phone back to native phone.
                 // - In AppActive (ALL apps):
-                //     Hold R3 / H >= 550ms -> ForceExitApp back to LarpPhone home desktop;
+                //     Hold R3 / H >= 550ms -> ForceExitApp back to Vice Phone home desktop;
                 //     Short press R3 / H (release < 550ms) -> ExitToNative.
                 if mode == InputMode::AppActive {
                     if r3_now && !r3_prev {
@@ -441,7 +441,7 @@ impl InputPoller {
                 if key_down(b'C' as i32) { kbm_mask |= BIT_R3; }
                 // Mouse toggle (MMB) works in both Native (enter) and HubHome/AppActive (exit/hold force-exit)
                 if key_down(VK_MBUTTON as i32) { kbm_mask |= BIT_R3; }
-                // Mouse action buttons only sampled while LarpPhone owns input (never during Native gameplay)
+                // Mouse action buttons only sampled while Vice Phone owns input (never during Native gameplay)
                 if matches!(mode, InputMode::HubHome | InputMode::AppActive) {
                     if key_down(VK_LBUTTON as i32) { kbm_mask |= BIT_CONFIRM; }
                     if key_down(VK_RBUTTON as i32) { kbm_mask |= BIT_BACK; }

@@ -182,7 +182,7 @@ fn run_manager_cli(args: &[String]) -> i32 {
     let runtime_path = cfg.resolve_runtime_info_path(&config_path);
     if let Some(rt) = read_live_runtime_info(&runtime_path) {
         tracing::info!(
-            "attaching LarpPhone Manager to running OS instance (pid={}, http_port={})",
+            "attaching Vice Phone Manager to running OS instance (pid={}, http_port={})",
             rt.pid,
             rt.http_port
         );
@@ -192,7 +192,7 @@ fn run_manager_cli(args: &[String]) -> i32 {
         return run_manager_window(cfg.server.port, webview_dir, manager_locale);
     }
 
-    // Standalone Manager mode (game / LarpPhone OS not running): host an embedded ephemeral HTTP API on 127.0.0.1:0
+    // Standalone Manager mode (game / Vice Phone OS not running): host an embedded ephemeral HTTP API on 127.0.0.1:0
     let std_listener = match std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))) {
         Ok(l) => {
             let _ = l.set_nonblocking(true);
@@ -320,7 +320,7 @@ fn run_manager_cli(args: &[String]) -> i32 {
         })
         .ok();
 
-    tracing::info!("LarpPhone Manager started in standalone mode (http://manager.larpphone.local/ -> 127.0.0.1:{})", port);
+    tracing::info!("Vice Phone Manager started in standalone mode (http://manager.larpphone.local/ -> 127.0.0.1:{})", port);
     let code = run_manager_window(port, webview_dir, manager_locale);
     let _ = cmd_tx.send(PhoneCommand::Shutdown);
     let _ = shut_tx.send(true);
@@ -385,7 +385,7 @@ fn run_app_cli(args: &[String]) -> i32 {
             println!("Apps dir      : {}", apps_dir.display());
             println!("Profiles dir  : {}", profiles_dir.display());
             if list.is_empty() {
-                println!("(暂无已安装 LarpPhoneApp)");
+                println!("(暂无已安装的 Vice Phone 应用)");
             } else {
                 for a in list {
                     println!(
@@ -414,7 +414,7 @@ fn run_app_cli(args: &[String]) -> i32 {
             ) {
                 Ok(mf) => {
                     println!(
-                        "Installed LarpPhoneApp '{}' ({}) v{} [{:?}] -> {}",
+                        "Installed Vice Phone App '{}' ({}) v{} [{:?}] -> {}",
                         mf.id,
                         mf.name,
                         mf.version,
@@ -436,7 +436,7 @@ fn run_app_cli(args: &[String]) -> i32 {
             };
             match remove_installed_app(&apps_dir, id) {
                 Ok(()) => {
-                    println!("Removed LarpPhoneApp '{id}' (profiles preserved under {}).", profiles_dir.display());
+                    println!("Removed Vice Phone App '{id}' (profiles preserved under {}).", profiles_dir.display());
                     0
                 }
                 Err(err) => {
@@ -559,7 +559,7 @@ fn main() {
     let _ = std_listener.set_nonblocking(true);
     let port = std_listener.local_addr().expect("local_addr").port();
 
-    // Verify no other LarpPhone OS instance already owns the control pipe
+    // Verify no other Vice Phone OS instance already owns the control pipe
     let (pipe_check_tx, pipe_check_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
     let cache_dir = config_path.parent().map(|p| p.to_path_buf());
@@ -640,7 +640,7 @@ fn main() {
                     .expect("convert tcp listener");
                 let router = server::build_router(Arc::clone(&shared_srv));
                 tracing::info!(
-                    "LarpPhone OS ready | Ctrl Pipe: {} | Frame Pipe: {} | Internal UI HTTP: 127.0.0.1:{} | Manager: http://manager.larpphone.local/",
+                    "Vice Phone OS ready | Ctrl Pipe: {} | Frame Pipe: {} | Internal UI HTTP: 127.0.0.1:{} | Manager: http://manager.larpphone.local/",
                     ctrl_pipe_srv,
                     coord_srv.pipe_name(),
                     port
@@ -668,7 +668,7 @@ fn main() {
 
     if let Ok(Err(err)) = pipe_check_rx.recv() {
         tracing::warn!(
-            "ctrl pipe {} already active ({}); LarpPhone OS is already running",
+            "ctrl pipe {} already active ({}); Vice Phone OS is already running",
             cli.ctrl_pipe,
             err
         );

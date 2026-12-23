@@ -114,7 +114,7 @@ pub struct WebAppHostArgs {
     pub login_mode: bool,
 }
 
-/// Runs a managed LarpPhoneApp inside a hidden (or `--mode login` desktop) system WebView2 host.
+/// Runs a managed Vice Phone App inside a hidden (or `--mode login` desktop) system WebView2 host.
 pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
     enable_per_monitor_dpi();
 
@@ -298,7 +298,7 @@ pub fn run_webapp_host(args: WebAppHostArgs) -> i32 {
         w
     } else {
         let w = WindowBuilder::new()
-            .with_title(format!("LarpPhoneApp-{app_id}"))
+            .with_title(format!("Vice Phone App-{app_id}"))
             .with_inner_size(PhysicalSize::new(width, height))
             .with_resizable(false)
             .with_decorations(false)
@@ -627,7 +627,7 @@ fn send_one_shot_ctrl_toast(ctrl_pipe: &str, app_id: &str, text: &str) {
     }
 }
 
-/// Runs the standalone desktop LarpPhone Manager Window (`http://manager.larpphone.local/`).
+/// Runs the standalone desktop Vice Phone Manager Window (`http://manager.larpphone.local/`).
 /// 100% native WebView2 window — never opens external Chrome/Edge, hides backend port via VirtualHost PAC.
 pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &str) -> i32 {
     enable_per_monitor_dpi();
@@ -654,9 +654,9 @@ pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &
 
     let mut event_loop = EventLoopBuilder::<ManagerEvent>::with_user_event().build();
     let title = if locale == LOCALE_ZH_CN {
-        "LarpPhone 应用与设置中心"
+        "Vice Phone 应用与设置中心"
     } else {
-        "LarpPhone Manager"
+        "Vice Phone Manager"
     };
     let window = WindowBuilder::new()
         .with_title(title)
@@ -739,7 +739,7 @@ pub enum OsWebViewCommand {
     Shutdown,
 }
 
-/// Shared handle between the background LarpPhone state loop and the main-thread OS WebView2 host.
+/// Shared handle between the background Vice Phone state loop and the main-thread OS WebView2 host.
 pub struct OsWebViewHandle {
     proxy: Mutex<Option<EventLoopProxy<OsWebViewCommand>>>,
     capture_active: AtomicBool,
@@ -794,7 +794,7 @@ impl OsWebViewHandle {
     }
 }
 
-/// Runs the built-in LarpPhone OS WebView2 (`http://os.larpphone.local/os`) on the calling STA thread.
+/// Runs the built-in Vice Phone OS WebView2 (`http://os.larpphone.local/os`) on the calling STA thread.
 /// Blocks until `OsWebViewHandle::shutdown()` is called.
 pub fn run_os_webview_host(
     server_port: u16,
@@ -823,7 +823,7 @@ pub fn run_os_webview_host(
     *handle.proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(proxy);
 
     let window = WindowBuilder::new()
-        .with_title("LarpPhone-OS")
+        .with_title("Vice Phone OS")
         .with_inner_size(PhysicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))
         .with_resizable(false)
         .with_decorations(false)

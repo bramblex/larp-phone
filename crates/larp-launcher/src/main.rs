@@ -81,7 +81,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
-        .with_title("Grand Theft Auto VI · LarpPhone Launcher")
+        .with_title("Grand Theft Auto VI · Vice Phone Launcher")
         .with_inner_size(LogicalSize::new(720.0, 568.0))
         .with_resizable(false)
         .with_decorations(true)
@@ -234,7 +234,7 @@ fn main() {
                             &layout.self_exe,
                             &layout.self_dir,
                             &layout.icon_path,
-                            "Grand Theft Auto VI (Larp + LarpPhone)",
+                            "Grand Theft Auto VI (Larp + Vice Phone)",
                             is_zh,
                         ) {
                             Ok(lnk) => {
@@ -268,7 +268,7 @@ fn main() {
                             Ok(()) => {
                                 let _ = webview.evaluate_script(&dispatch_js(&json!({
                                     "type": "toast",
-                                    "text": if is_zh { "已打开 LarpPhone 管理窗口" } else { "Opened LarpPhone Manager" }
+                                    "text": if is_zh { "已打开 Vice Phone 管理窗口" } else { "Opened Vice Phone Manager" }
                                 })));
                             }
                             Err(err) => {
