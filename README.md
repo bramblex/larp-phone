@@ -9,6 +9,7 @@
 WebView2-unified in-game smartphone OS, native zero-console GUI Launcher (`Launcher.exe`), and **LarpPhoneApp** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
 
 - **Unified Leonida / GTA VI UI**: `Launcher.exe`, Phone OS (3×4 multi-page desktop, 2-Tab Music player with `.lrc`/embedded lyrics & loudness normalization, 3-Tab Settings), built-in Desktop Manager (`http://manager.larpphone.local/`), and native single-line in-game HUD Overlay (lyrics + App notifications, 6 anchors + pixel offset + scale).
+- **Game clock**: Home, Music, Settings and the app loading screen follow the in-game time on game build 1.0.2.1. Standalone mode (`--always-open`) or an unavailable game clock uses Windows local time.
 - **Bilingual i18n (`zh-CN` / `en-US`)**: Automatically syncs live with `larp`'s F10 display language via `LPST (+48..64)` (falling back offline to `settings.ini` and Windows UI language), with manual override in Launcher, Manager, and Phone Settings. Passes `locale` to third-party apps via `i18n_v1` (`Welcome.locale`, `type: "locale"`, `window.larpPhoneApp.locale` / `onLocale`, `LARP_PHONE_LOCALE`).
 - **Web-First `.lpa` Runtime & Dual Named Pipes**: Permanent VirtualHost Secure Context (`http://<app_id>.larpphone.local/`), nested Windows Job Object supervision for optional managed backends, lock-free 3-slot triple-buffer `LPS1` SHM, and Dual Named Pipes (`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`, zero WebSocket).
 
@@ -38,15 +39,15 @@ Docs & Examples:
 
 ### Controls (Gamepad & Native PC KBM/Mouse Aligned)
 
-While LarpPhone is active, **only** the phone bindings below are hijacked from GTA VI. Triggers (`LT`/`RT`), analog sticks, `WASD`, `Space`, `Shift`, and mouse camera look always stay free for GTA VI. `B` / `Backspace` / `RMB` is **never** hijacked. Active device (`input_mode_v1`) and locale (`i18n_v1`) are broadcast live to connected apps.
+While LarpPhone is active, **only** the phone bindings below are hijacked from GTA VI. Triggers (`LT`/`RT`), analog sticks, `WASD`, `Space`, `Shift`, and mouse camera look always stay free for GTA VI. On the home screen, Back puts the phone away and remembers LarpPhone. In an app or submenu, Back stays local. Active device (`input_mode_v1`) and locale (`i18n_v1`) are broadcast live to connected apps.
 
 | Action | Gamepad | PC Keyboard & Mouse | Delivered to App? |
 |---|---|---|---|
-| Toggle LarpPhone On / Off (remembered on re-open) | Short press `R3` | Short press `C` / `MMB` | No (OS toggle, 0-frame leak) |
+| Toggle LarpPhone On / Off (remembered on re-open) | Short press `R3` | Short press `C` / `MMB` | No (OS toggle) |
 | **Force-exit any App to LarpPhone Home** | **Hold `R3` (≥ 550 ms)** | **Hold `C` / `MMB` (≥ 550 ms)** | No (OS Home key) |
 | Navigate Up / Down / Left / Right | `D-Pad` | `Arrow Keys` + Mouse Wheel (`up`/`down`) | Yes (`up`/`down`/`left`/`right`) |
 | Confirm / Play / Pause | `A` | `Enter` / `LMB` | Yes (`confirm`) |
-| Back / Cancel | `B` (instant) | `Backspace` / `RMB` | Yes (`back`, never hijacked) |
+| Back / Cancel | `B` (instant) | `Backspace` / `RMB` | Yes, while an app is active (`back`) |
 | Function 1 / Function 2 | `X` / `Y` | `R` / `F` | Yes (`fn1` / `fn2`) |
 | Left / Right Shoulder (Tabs / GBA L & R) | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | Yes (`lb` / `rb`) |
 
@@ -67,6 +68,7 @@ While LarpPhone is active, **only** the phone bindings below are hijacked from G
 面向 **GTA VI (`larp`)** 的统一 WebView2 游戏内手机系统、零黑框原生启动器（`Launcher.exe`）与 **LarpPhoneApp**（`.lpa`）应用生态。
 
 - **三端统一 Leonida / GTA VI 视觉**：`Launcher.exe`、手机 OS（3×4 多页桌面、内置双 Tab 音乐与 `.lrc`/音频内嵌歌词及自适应响度均衡、3 Tab 系统设置）、独立桌面管理窗（`http://manager.larpphone.local/`）与 `larp` 原生单行胶囊 Overlay（歌词 + App 通知，6 锚点 + 像素偏移 + 缩放）。
+- **游戏时钟**：游戏版本 1.0.2.1 下，手机桌面、音乐、设置和应用加载页同步游戏内时间。独立运行（`--always-open`）或无法读取游戏时钟时显示 Windows 本地时间。
 - **中英双语 i18n（`zh-CN` / `en-US`）**：默认 `auto` 通过 `LPST (+48..64)` 实时同步 `larp` 游戏内 F10 菜单语言（离线自动回退 `settings.ini` 与 Windows 系统语言），亦可在启动器、管理窗与手机设置中手动切换；通过 `i18n_v1`（`Welcome.locale`、`type: "locale"`、`window.larpPhoneApp.locale` / `onLocale`、`LARP_PHONE_LOCALE`）向第三方 App 透传语言参数。
 - **Web 优先 `.lpa` 运行时与双命名管道**：固定安全域名 `http://<app_id>.larpphone.local/`、嵌套 Windows Job Object 托管本地后端、三槽无锁三缓冲 `LPS1` 共享内存与双 Named Pipe（`\\.\pipe\LarpPhoneCtrl` NDJSON + `\\.\pipe\LarpPhoneFrame` `LPH1`/`LPF1`，零 WebSocket）。
 
@@ -82,15 +84,15 @@ While LarpPhone is active, **only** the phone bindings below are hijacked from G
 
 ### 手柄与 PC 键鼠操作对齐
 
-开启 LarpPhone 后仅接管下表按键，`LT`/`RT`、摇杆、`WASD`、`Space`、`Shift` 与鼠标视角始终留给 GTA VI；**绝不劫持 `B` / `Backspace` / 右键**，所有 App 统一长按 `R3` / `C` / 鼠标中键 ≥ 550 ms 强退回手机桌面；主机通过 `input_mode_v1` 与 `i18n_v1` 实时推送输入设备与语言变化。
+开启 LarpPhone 后仅接管下表按键，`LT`/`RT`、摇杆、`WASD`、`Space`、`Shift` 与鼠标视角始终留给 GTA VI。在主页按返回键收起手机，下次仍显示 LarpPhone。在应用或子页面按返回键只在当前界面生效。所有 App 统一长按 `R3` / `C` / 鼠标中键 ≥ 550 ms 强退回手机桌面；主机通过 `input_mode_v1` 与 `i18n_v1` 实时推送输入设备与语言变化。
 
 | 操作 | 手柄 | PC 键鼠 | 是否透传给 App |
 |---|---|---|---|
-| 切换进入 / 退出 LarpPhone（自动记忆状态） | 短按 `R3` | 短按 `C` / 鼠标中键 (`MMB`) | 否（系统开关，0 帧泄漏） |
+| 切换进入 / 退出 LarpPhone（自动记忆状态） | 短按 `R3` | 短按 `C` / 鼠标中键 (`MMB`) | 否（系统开关） |
 | **强制退出任意 App 返回手机桌面** | **长按 `R3`（≥ 550 ms）** | **长按 `C` / 鼠标中键（≥ 550 ms）** | 否（系统 Home 键） |
 | 上下左右导航 | 十字键 `D-Pad` | 方向键 `↑↓←→` + 鼠标滚轮（上下） | 是（`up`/`down`/`left`/`right`） |
 | 确认 / 播放 / 暂停 | `A` | `Enter` / 鼠标左键 (`LMB`) | 是（`confirm`） |
-| 返回 / 取消 | `B`（即时触发） | `Backspace` / 鼠标右键 (`RMB`) | 是（`back`，永不劫持） |
+| 返回 / 取消 | `B`（即时触发） | `Backspace` / 鼠标右键 (`RMB`) | 应用在前台时透传（`back`） |
 | 功能键 1 / 功能键 2 | `X` / `Y` | `R` / `F` | 是（`fn1` / `fn2`） |
 | 左 / 右肩键（切页 / GBA L & R） | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | 是（`lb` / `rb`） |
 

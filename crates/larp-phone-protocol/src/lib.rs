@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_WIDTH: u32 = 512;
 pub const DEFAULT_HEIGHT: u32 = 1024;
 pub const SHM_HEADER_SIZE: usize = 64;
-pub const STATUS_SHM_SIZE: usize = 64;
+pub const STATUS_SHM_SIZE: usize = 68;
 
 pub const LPS1_MAGIC: [u8; 4] = *b"LPS1";
 pub const LPS1_VERSION: u32 = 1;
@@ -202,6 +202,10 @@ pub const FLAG_HUB_READY: u32 = 1 << 3;
 pub const FLAG_SEQLOCK: u32 = 1 << 4;
 /// Mapping uses a 3-slot lock-free triple buffer (`+44` slot_stride, `+48` latest_slot, `+52` reading_slot).
 pub const FLAG_TRIPLE_BUFFER: u32 = 1 << 5;
+/// Desktop permits physical B to reach the native phone while replacement stays active.
+pub const FLAG_DESKTOP_BACK: u32 = 1 << 6;
+/// Backspace/RMB requests the native cellphone cancel action on the desktop only.
+pub const FLAG_KBM_CANCEL: u32 = 1 << 7;
 pub const TRIPLE_BUFFER_SLOTS: usize = 3;
 pub const SLOT_NONE: u32 = u32::MAX;
 
@@ -502,6 +506,8 @@ pub struct LpstStatus {
     pub last_input_kind: u32,
     /// Active `larp` display language tag (NUL-padded UTF-8/ASCII, e.g. `"zh-CN"`, `"en"`, `+48..64`).
     pub game_locale: [u8; 16],
+    /// LPST +64..68 stores minutes since midnight plus one, or zero if unavailable.
+    pub game_minutes: Option<u32>,
 }
 
 impl LpstStatus {
@@ -546,6 +552,9 @@ impl LpstStatus {
             wheel_down_seq,
             last_input_kind,
             game_locale,
+            game_minutes: raw.get(64..68)
+                .and_then(|b| u32::from_le_bytes(b.try_into().ok()?).checked_sub(1))
+                .filter(|&m| m < 1440),
         })
     }
 }
@@ -1311,6 +1320,12 @@ mod tests {
         let st = LpstStatus::decode(&lpst).expect("decode extended lpst");
         assert_eq!((st.wheel_up_seq, st.wheel_down_seq, st.last_input_kind), (3, 7, 1));
         assert_eq!(st.game_locale_str(), Some("zh-CN"));
+        assert_eq!(st.game_minutes, None);
+        assert_eq!(LpstStatus::decode(&lpst[..64]).unwrap().game_minutes, None);
+        for (wire, expected) in [(1u32, Some(0)), (1440, Some(1439)), (1441, None), (0, None)] {
+            lpst[64..68].copy_from_slice(&wire.to_le_bytes());
+            assert_eq!(LpstStatus::decode(&lpst).unwrap().game_minutes, expected);
+        }
         assert_eq!(InputDeviceMode::from_lpst_kind(st.last_input_kind), Some(InputDeviceMode::Kbm));
 
         assert_eq!(normalize_locale_pref(""), LOCALE_AUTO);

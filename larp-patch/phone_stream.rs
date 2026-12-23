@@ -77,7 +77,7 @@ pub const SHM_HEADER_SIZE: usize = 64;
 const SHM_MAGIC: [u8; 4] = *b"LPS1";
 const SHM_VERSION: u32 = 1;
 /// `LPST` status telemetry shared memory size in bytes.
-const STATUS_SHM_SIZE: usize = 64;
+const STATUS_SHM_SIZE: usize = 68;
 const STATUS_MAGIC: [u8; 4] = *b"LPST";
 const STATUS_VERSION: u32 = 1;
 const MAX_FRAME_DIM: u32 = 4096;
@@ -89,11 +89,16 @@ const FLAG_HUB_READY: u32 = 1 << 3;
 const FLAG_SEQLOCK: u32 = 1 << 4;
 /// Mapping uses a 3-slot lock-free triple buffer (`+44` slot_stride, `+48` latest_slot, `+52` reading_slot).
 const FLAG_TRIPLE_BUFFER: u32 = 1 << 5;
+const FLAG_DESKTOP_BACK: u32 = 1 << 6;
+const FLAG_KBM_CANCEL: u32 = 1 << 7;
 const TRIPLE_BUFFER_SLOTS: usize = 3;
 const SLOT_NONE: u32 = u32::MAX;
-const HIJACK_LEASE_MS: u64 = 350;
-const RT_ACTIVE_LEASE_MS: u64 = 350;
-const HUB_READY_LEASE_MS: u64 = 1_500;
+// Last-resort expiry if Present stops entirely. Every normal Present consumes one grant.
+const HIJACK_LEASE_MS: u64 = 300;
+const INPUT_HEARTBEAT_LIMIT: Duration = Duration::from_millis(200);
+// Set only at the title boundary. A late swap-chain callback cannot grant
+// input after a subsequent title frame without a native phone target.
+static PHONE_COPY_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Fast-path gate checked on every `title_groups` call.
 /// Starts `true` so the first call initializes config from disk; drops to `false`
@@ -313,7 +318,17 @@ struct CachedFrame {
     pixels: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct NativePhoneFrame {
+    width: u32,
+    height: u32,
+    format: u32,
+    replaced: bool,
+}
+
 struct PhoneStreamState {
+    native_frame: Option<NativePhoneFrame>,
+    native_open: bool,
     config: Config,
     config_path: Option<PathBuf>,
     config_mtime: Option<(SystemTime, u64)>,
@@ -350,6 +365,8 @@ struct PhoneStreamState {
 impl Default for PhoneStreamState {
     fn default() -> Self {
         Self {
+            native_frame: None,
+            native_open: false,
             config: Config::default(),
             config_path: None,
             config_mtime: None,
@@ -381,6 +398,38 @@ fn elapsed_ms() -> u64 {
 
 fn state_mutex() -> &'static Mutex<PhoneStreamState> {
     STATE.get_or_init(|| Mutex::new(PhoneStreamState::default()))
+}
+
+pub(crate) fn end_title_frame() {
+    PHONE_COPY_PENDING.store(false, Ordering::Release);
+    let Some(state) = STATE.get() else { return };
+    let Ok(mut s) = state.lock() else {
+        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
+        return;
+    };
+    let pending = s.consume_native_frame(elapsed_ms());
+    PHONE_COPY_PENDING.store(pending, Ordering::Release);
+}
+
+// Consume at most one copy per successful swap-chain Present. Do not block the
+// presenter on a command recording thread, and recheck idle/exit after upload.
+pub(crate) fn on_present(accepted: bool) {
+    let copied = PHONE_COPY_PENDING.swap(false, Ordering::AcqRel);
+    if !copied { return; }
+    let Some(state) = STATE.get() else { return };
+    let Ok(s) = state.try_lock() else {
+        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
+        return;
+    };
+    let visible = accepted && {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+        let hwnd = windows::Win32::Foundation::HWND(crate::host::presentation_hwnd());
+        // SAFETY: these Win32 queries do not retain the window handle.
+        !hwnd.0.is_null() && unsafe {
+            GetForegroundWindow() == hwnd && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+        }
+    };
+    s.finish_present(visible, copied);
 }
 
 /// Called from `barriers::title_groups` immediately after recording a title barrier batch.
@@ -460,19 +509,18 @@ pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures:
             continue;
         }
 
-        // Publish phone RT activity telemetry so external watchers/state-machines know the in-game phone is open.
-        state.publish_rt_hit(now, width, height, format_raw);
-
-        if cfg.mode == StreamMode::Off {
-            continue;
-        }
-
-        let Some((footprint_format, dst_kind)) = resolve_dst_format(desc.Format) else {
-            continue;
-        };
-
-        if state.inject_frame(list7, resource, &desc, *t, footprint_format, dst_kind, &cfg, now) {
+        let copied = cfg.mode != StreamMode::Off
+            && resolve_dst_format(desc.Format).is_some_and(|(fmt, kind)| {
+                state.inject_frame(list7, resource, &desc, *t, fmt, kind, &cfg, now)
+            });
+        if copied {
             state.matched_blits_since_log += 1;
+        }
+        let replaced = copied && cfg.mode == StreamMode::Shm && state.input_flags().is_some();
+        state.native_frame = Some(NativePhoneFrame { width, height, format: format_raw, replaced });
+        if !replaced {
+            PHONE_COPY_PENDING.store(false, Ordering::Release);
+            state.release_input();
         }
     }
 
@@ -760,6 +808,68 @@ impl PhoneStreamState {
         }
     }
 
+    fn release_input(&self) {
+        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
+        self.acknowledge_input(false);
+    }
+
+    // Consume the render observation once. Pixels, apps and heartbeats cannot open the phone.
+    fn consume_native_frame(&mut self, now_ms: u64) -> bool {
+        let frame = self.native_frame.take()
+            .filter(|_| self.config.enabled && self.config.mode == StreamMode::Shm);
+        if let Some(rt) = frame {
+            self.native_open = true;
+            self.publish_rt_hit(now_ms, rt.width, rt.height, rt.format);
+            if rt.replaced && self.input_flags().is_some() {
+                return true;
+            }
+            self.release_input();
+        } else if self.native_open {
+            self.native_open = false;
+            self.release_input();
+            if let Some(mapping) = &self.status_shm {
+                // LPST +8 is aligned. Keep the internal counter monotonic across reopen.
+                unsafe { (&*mapping.ptr.add(8).cast::<AtomicU64>()).store(0, Ordering::Release) };
+            }
+        }
+        false
+    }
+
+    fn finish_present(&self, accepted: bool, copied: bool) {
+        use larp_core::PhoneInput;
+        let mode = match self.input_flags().filter(|_| self.native_open && accepted && copied) {
+            None => PhoneInput::Game,
+            Some(f) if f & FLAG_DESKTOP_BACK == 0 => PhoneInput::Hub,
+            Some(f) if f & FLAG_KBM_CANCEL != 0 => PhoneInput::DesktopCancel,
+            Some(_) => PhoneInput::Desktop,
+        };
+        larp_core::set_phone_input(mode, HIJACK_LEASE_MS);
+        self.acknowledge_input(mode != PhoneInput::Game);
+    }
+
+    fn acknowledge_input(&self, allow: bool) {
+        if let Some(m) = &self.shm {
+            if m.writable && m.size >= SHM_HEADER_SIZE {
+                // LPS1 +56: echo the writer clock only for accepted phone presents.
+                // SAFETY: the mapping has an aligned, writable 64-byte header.
+                let ack = unsafe { &*m.ptr.add(56).cast::<AtomicU64>() };
+                ack.store(if allow { self.last_heartbeat_ms } else { 0 }, Ordering::Release);
+            }
+        }
+    }
+
+    fn input_flags(&self) -> Option<u32> {
+        if !self.config.enabled || self.config.mode != StreamMode::Shm
+            || !self.last_activity.is_some_and(|t| t.elapsed() < INPUT_HEARTBEAT_LIMIT) {
+            return None;
+        }
+        self.shm.as_ref().and_then(|m| read_shm_header(m.ptr, m.size)).filter(|h| {
+            h.frame_seq != 0 && h.flags & FLAG_HIJACK_INPUT != 0
+                && h.flags & FLAG_HUB_READY != 0
+                && (h.flags & FLAG_SEQLOCK == 0 || h.frame_seq & 1 == 0)
+        }).map(|h| h.flags)
+    }
+
     fn poll_shm(&mut self, cfg: &Config, now_ms: u64) -> Option<ActiveShmFrame> {
         if self.shm.is_none() {
             if now_ms.saturating_sub(self.last_shm_open_try_ms) < SHM_RETRY_INTERVAL_MS {
@@ -782,17 +892,8 @@ impl PhoneStreamState {
             self.last_activity = Some(Instant::now());
         }
 
-        let hub_alive = self
-            .last_activity
-            .map(|t| t.elapsed() <= Duration::from_millis(HUB_READY_LEASE_MS))
-            .unwrap_or(false);
-        let hub_ready = (hdr1.flags & FLAG_HUB_READY) != 0 && (hub_alive || (hdr1.flags & FLAG_KEEP_ALIVE_ALWAYS) != 0);
-        larp_core::set_phone_hub_ready(hub_ready, HUB_READY_LEASE_MS);
-
         if hdr1.frame_seq == 0 {
             self.last_frame_seq = 0;
-            let keep_hijack = (hdr1.flags & FLAG_HIJACK_INPUT) != 0;
-            larp_core::set_phone_input_hijack(keep_hijack, HIJACK_LEASE_MS);
             return None;
         }
 
@@ -831,8 +932,6 @@ impl PhoneStreamState {
             if seq_now == 0 {
                 reading_atomic.store(SLOT_NONE, Ordering::Release);
                 self.last_frame_seq = 0;
-                let keep_hijack = (hdr1.flags & FLAG_HIJACK_INPUT) != 0;
-                larp_core::set_phone_input_hijack(keep_hijack, HIJACK_LEASE_MS);
                 return None;
             }
             if seq_now != self.last_frame_seq {
@@ -847,15 +946,11 @@ impl PhoneStreamState {
                     .unwrap_or(true);
                 if stale {
                     reading_atomic.store(SLOT_NONE, Ordering::Release);
-                    larp_core::set_phone_input_hijack(false, 0);
-                    larp_core::set_phone_hub_ready(false, 0);
                     self.maybe_drop_stale_mapping(cfg);
                     return None;
                 }
             }
 
-            let want_hijack = (hdr1.flags & FLAG_HIJACK_INPUT) != 0;
-            larp_core::set_phone_input_hijack(want_hijack, HIJACK_LEASE_MS);
             return Some(ActiveShmFrame::TriplePinned {
                 offset: SHM_HEADER_SIZE + (pinned as usize) * slot_stride,
                 len: payload_len,
@@ -910,15 +1005,11 @@ impl PhoneStreamState {
                 .map(|t| t.elapsed() > Duration::from_millis(cfg.stale_timeout_ms))
                 .unwrap_or(true);
             if stale {
-                larp_core::set_phone_input_hijack(false, 0);
-                larp_core::set_phone_hub_ready(false, 0);
                 self.maybe_drop_stale_mapping(cfg);
                 return None;
             }
         }
 
-        let want_hijack = (hdr1.flags & FLAG_HIJACK_INPUT) != 0;
-        larp_core::set_phone_input_hijack(want_hijack, HIJACK_LEASE_MS);
         Some(ActiveShmFrame::LegacyCached)
     }
 
@@ -933,7 +1024,6 @@ impl PhoneStreamState {
     }
 
     fn publish_rt_hit(&mut self, now_ms: u64, width: u32, height: u32, format: u32) {
-        larp_core::set_phone_rt_active(RT_ACTIVE_LEASE_MS);
         if self.status_shm.is_none() && !self.status_init_attempted {
             self.status_init_attempted = true;
             self.status_shm = create_status_mapping(DEFAULT_STATUS_SHM_NAME);
@@ -957,9 +1047,15 @@ impl PhoneStreamState {
             last_input_kind,
             locale,
         );
-        // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` bytes.
+        // LPST +64: minutes since midnight plus one. Zero means unavailable.
+        let clock = larp_core::PHONE_CLOCK.get().and_then(|read| read()).map_or(0, |m| m + 1);
+        // Publish the native frame sequence last so a reader cannot see a new
+        // frame number before the accompanying input and locale fields.
         unsafe {
-            std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, STATUS_SHM_SIZE);
+            std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, 8);
+            std::ptr::copy_nonoverlapping(buf.as_ptr().add(16), mapping.ptr.add(16), 64 - 16);
+            (&*mapping.ptr.add(64).cast::<AtomicU32>()).store(clock, Ordering::Release);
+            (&*mapping.ptr.add(8).cast::<AtomicU64>()).store(self.rt_hit_seq, Ordering::Release);
         }
     }
 
@@ -974,7 +1070,8 @@ impl PhoneStreamState {
                 let buf = encode_status_block_with_input(0, 0, 0, 0, 0, 0, 0, 0, locale);
                 // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` bytes.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, STATUS_SHM_SIZE);
+                    std::ptr::copy_nonoverlapping(buf.as_ptr(), mapping.ptr, 64);
+                    (&*mapping.ptr.add(64).cast::<AtomicU32>()).store(0, Ordering::Release);
                 }
                 self.last_published_locale = locale;
                 return;
@@ -990,7 +1087,7 @@ impl PhoneStreamState {
         let bytes = locale.as_bytes();
         let len = bytes.len().min(slot.len());
         slot[..len].copy_from_slice(&bytes[..len]);
-        // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` (64) bytes; `+48..64` is `game_locale`.
+        // SAFETY: `mapping.ptr` is writable for `STATUS_SHM_SIZE` (68) bytes; `+48..64` is `game_locale`.
         unsafe {
             std::ptr::copy_nonoverlapping(slot.as_ptr(), mapping.ptr.add(48), slot.len());
         }
@@ -2152,6 +2249,51 @@ mod tests {
         write_test_pattern(&mut buf, 16, 32, 16 * 4, DstFormatKind::Rgba8, 1);
         // Top-left corner is white border
         assert_eq!(&buf[0..4], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn phone_input_requires_a_fresh_copy_and_successful_present() {
+        let mut storage = [0u64; 16];
+        let ptr = storage.as_mut_ptr().cast::<u8>();
+        let header = make_header(SHM_MAGIC, SHM_VERSION, 4, 4, 1, 16, 0, 123,
+            FLAG_HUB_READY | FLAG_HIJACK_INPUT);
+        unsafe { std::ptr::copy_nonoverlapping(header.as_ptr(), ptr, SHM_HEADER_SIZE); }
+        let mut s = PhoneStreamState::default();
+        s.config.enabled = true;
+        s.config.mode = StreamMode::Shm;
+        s.shm = Some(ShmMapping { handle: std::ptr::null_mut(), ptr, size: 128, writable: true });
+        let cfg = s.config.clone();
+        let empty = s.poll_shm(&cfg, 100).is_none();
+        let check = |state: &PhoneStreamState, accepted, copied| {
+            state.finish_present(accepted, copied);
+            (larp_core::phone_input_hijacked(), unsafe { (*ptr.add(56).cast::<AtomicU64>()).load(Ordering::Acquire) })
+        };
+        let idle = check(&s, true, true);
+        unsafe { (*ptr.add(24).cast::<AtomicU64>()).store(2, Ordering::Release); }
+        let hidden = check(&s, true, true);
+        s.status_init_attempted = true; // never touch the live LPST in tests
+        let rt = NativePhoneFrame { width: 512, height: 1024, format: 28, replaced: true };
+        s.native_frame = Some(rt);
+        let pending = s.consume_native_frame(100);
+        let active = check(&s, true, pending);
+        // Same valid pixels and heartbeat, but the next title frame has no RT.
+        let absent = s.consume_native_frame(116);
+        let released = !larp_core::phone_input_hijacked() && !s.native_open;
+        let late = check(&s, true, true);
+        s.native_frame = Some(NativePhoneFrame { replaced: false, ..rt });
+        let native_only = s.consume_native_frame(132);
+        let native_visible = s.native_open;
+        s.native_frame = Some(rt);
+        let reopened = s.consume_native_frame(148);
+        let missed = check(&s, true, false);
+        let refused = check(&s, false, true);
+        s.last_activity = Some(Instant::now() - Duration::from_secs(4));
+        let stale = check(&s, true, true);
+        std::mem::forget(s.shm.take());
+        assert!(empty);
+        assert_eq!(active, (true, 123));
+        assert!(pending && !absent && released && !native_only && native_visible && reopened);
+        assert_eq!([idle, hidden, late, missed, refused, stale], [(false, 0); 6]);
     }
 
     #[test]

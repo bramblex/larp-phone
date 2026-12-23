@@ -131,7 +131,7 @@ else:
   7. **重置胶囊默认位置**：按 `A` 恢复 `中上 (0, 16)px · 100%`
 - **Tab 2 — `手机系统`（System）**：外观与基础行为
   1. **手机壁纸主题**：`Leonida 日落 / Vice 午夜 / Keys 海岸金`（实时切换预览，持久化至 `larp-phone.json`）
-  2. **举起默认打开 LarpPhone**：`开启 / 关闭`（`prefer_phone_on_open`）
+  2. **显示语言**：自动、简体中文或英文
   3. **场景配置 Profile**：`← / →` 切换已有 Profile 集合（`SwitchProfileSet`）
   4. **清空全部未读通知红点**：按 `A` 一键清零所有 App 桌面角标
 - **Tab 3 — `应用管理`（Apps）**：游戏内后台进程救急与快捷调参

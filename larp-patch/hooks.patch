@@ -1,17 +1,14 @@
 diff --git a/crates/larp-core/src/lib.rs b/crates/larp-core/src/lib.rs
-index 0f20efe23..7229b7b55 100644
+index 0f20efe23..067e4f765 100644
 --- a/crates/larp-core/src/lib.rs
 +++ b/crates/larp-core/src/lib.rs
-@@ -33,3 +33,96 @@ pub use policy::{PolicyError, ensure_outside_repo};
+@@ -33,3 +33,81 @@ pub use policy::{PolicyError, ensure_outside_repo};
  
  /// Native ultrawide output selected and verified by the runner before GPU startup.
  pub static NATIVE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
 +
 +static PHONE_HIJACK_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-+static PHONE_HIJACK_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-+static PHONE_ENTER_PREEMPT_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-+static PHONE_RT_ACTIVE_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-+static PHONE_HUB_READY_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++static PHONE_INPUT_LEASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +static PHONE_WHEEL_UP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +static PHONE_WHEEL_DOWN_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +/// Last active input device kind reported to LarpPhone (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
@@ -48,56 +45,44 @@ index 0f20efe23..7229b7b55 100644
 +    PHONE_HIJACK_START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 +}
 +
-+/// Extends or clears the in-game phone input hijack lease (auto-expires after `lease_ms`
-+/// if the phone Render Target stops rendering, preventing stuck controls).
-+pub fn set_phone_input_hijack(active: bool, lease_ms: u64) {
-+    let until = if active { phone_hijack_now_ms().saturating_add(lease_ms) } else { 0 };
-+    PHONE_HIJACK_UNTIL_MS.store(until, std::sync::atomic::Ordering::Relaxed);
-+    if active {
-+        PHONE_ENTER_PREEMPT_UNTIL_MS.store(0, std::sync::atomic::Ordering::Relaxed);
++/// The desktop returns B to the game while still supplying the phone texture.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[repr(u64)]
++pub enum PhoneInput {
++    Game = 0,
++    Hub = 1,
++    Desktop = 2,
++    DesktopCancel = 3,
++}
++
++pub fn set_phone_input(mode: PhoneInput, lease_ms: u64) {
++    // One atomic snapshot keeps the route and its expiry together.
++    let value = if mode == PhoneInput::Game {
++        0
++    } else {
++        ((phone_hijack_now_ms() + lease_ms) << 2) | mode as u64
++    };
++    PHONE_INPUT_LEASE.store(value, std::sync::atomic::Ordering::Release);
++}
++
++pub fn phone_input() -> PhoneInput {
++    let value = PHONE_INPUT_LEASE.load(std::sync::atomic::Ordering::Acquire);
++    if value == 0 || phone_hijack_now_ms() >= value >> 2 {
++        return PhoneInput::Game;
++    }
++    match value & 3 {
++        2 => PhoneInput::Desktop,
++        3 => PhoneInput::DesktopCancel,
++        _ => PhoneInput::Hub,
 +    }
 +}
 +
-+/// Grants a short pre-emptive hijack lease on the 0th frame of the Phone Hub enter key
-+/// (`R3` / `H`) so that pressing enter never leaks into the game before the first SHM frame arrives.
-+pub fn set_phone_enter_preempt(lease_ms: u64) {
-+    let until = if lease_ms > 0 { phone_hijack_now_ms().saturating_add(lease_ms) } else { 0 };
-+    PHONE_ENTER_PREEMPT_UNTIL_MS.store(until, std::sync::atomic::Ordering::Relaxed);
-+}
++/// Set once by HLE for a recognized title. GPU samples only on native phone frames.
++pub static PHONE_CLOCK: std::sync::OnceLock<Box<dyn Fn() -> Option<u32> + Send + Sync>> =
++    std::sync::OnceLock::new();
 +
-+/// Marks the in-game phone Render Target as actively rendering for `lease_ms`.
-+pub fn set_phone_rt_active(lease_ms: u64) {
-+    let until = if lease_ms > 0 { phone_hijack_now_ms().saturating_add(lease_ms) } else { 0 };
-+    PHONE_RT_ACTIVE_UNTIL_MS.store(until, std::sync::atomic::Ordering::Relaxed);
-+}
-+
-+/// Marks an external Phone Hub host as alive and ready to accept the enter key.
-+pub fn set_phone_hub_ready(ready: bool, lease_ms: u64) {
-+    let until = if ready { phone_hijack_now_ms().saturating_add(lease_ms) } else { 0 };
-+    PHONE_HUB_READY_UNTIL_MS.store(until, std::sync::atomic::Ordering::Relaxed);
-+}
-+
-+/// Returns true while the in-game phone Render Target is actively rendering.
-+pub fn phone_rt_active() -> bool {
-+    let until = PHONE_RT_ACTIVE_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
-+    until != 0 && phone_hijack_now_ms() < until
-+}
-+
-+/// Returns true while an external Phone Hub host is alive and waiting for entry.
-+pub fn phone_hub_ready() -> bool {
-+    let until = PHONE_HUB_READY_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
-+    until != 0 && phone_hijack_now_ms() < until
-+}
-+
-+/// Returns true while the in-game phone app requests exclusive phone key/button input.
 +pub fn phone_input_hijacked() -> bool {
-+    let now = phone_hijack_now_ms();
-+    let until = PHONE_HIJACK_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
-+    if until != 0 && now < until {
-+        return true;
-+    }
-+    let preempt = PHONE_ENTER_PREEMPT_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
-+    preempt != 0 && now < preempt
++    phone_input() != PhoneInput::Game
 +}
 diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
 index 5fb8c69bd..ee2c1b7b0 100644
@@ -138,6 +123,41 @@ index 5fb8c69bd..ee2c1b7b0 100644
              #[cfg(feature = "diagnostics")]
              recorded(list, stats::SITE_TITLE);
          }
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 2b42ec379..18204d851 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -3810,7 +3810,13 @@ impl Presenting {
+             };
+             host.present_swap_chain(&self.swap_chain, reflex)
+         };
+-        if crate::host::presented(presented) {
++        // Interpolated pictures neither acquire nor consume the title's phone input.
++        let accepted = if generated {
++            crate::host::record_present_result(presented)
++        } else {
++            crate::host::presented(presented)
++        };
++        if accepted {
+             PRESENTED.fetch_add(1, Relaxed);
+             #[cfg(feature = "diagnostics")]
+             if generated {
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index a692d3d5f..44fe06473 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -32150,6 +32150,11 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
+ /// once for each result, since a swap chain that shows nothing says why
+ /// only there.
+ pub(crate) fn presented(result: windows::core::HRESULT) -> bool {
++    crate::phone_stream::on_present(took(result));
++    record_present_result(result)
++}
++
++pub(crate) fn record_present_result(result: windows::core::HRESULT) -> bool {
+     if took(result) {
+         crate::overlay::perf::presented();
+         return true;
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
 index 78aff3f1d..d6c4fc50b 100644
 --- a/crates/larp-gpu/src/lib.rs
@@ -780,18 +800,46 @@ index 455817960..5ad0098ab 100644
 +        assert_eq!(super::phone_hud_place((200, 40), (1920, 1080), bottom_right_oob), (1720, 1040));
 +    }
  }
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index f874bc6ab..41f268b65 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -1338,6 +1338,8 @@ extern "system" fn present(
+     // present" (the first 16) and "a queue still held a submission at a
+     // present" (once).
+     release_held_at_present(this, crate::host::late());
++    // Exactly one boundary per title frame, even when no phone barriers were recorded.
++    crate::phone_stream::end_title_frame();
+     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
+         let (draws, dispatches) = crate::list::take_counts();
+@@ -1407,10 +1409,15 @@ extern "system" fn present(
+             .filter_map(|(_, plane)| crate::resource::host_copy(unsafe { *plane.resources }))
+             .collect();
+         let shown = host.present(&texture, &over, frame);
++        if shown.is_none() {
++            crate::phone_stream::on_present(false);
++        }
+         #[cfg(feature = "diagnostics")]
+         blinks(frame, resource, shown);
+         #[cfg(not(feature = "diagnostics"))]
+         let _ = shown;
++    } else {
++        crate::phone_stream::on_present(false);
+     }
+     // Diagnostics: the pass recorder's frame, triggers and saves.
+     #[cfg(feature = "diagnostics")]
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 90bc69284..79efedf75 100644
+index 90bc69284..9ad08712b 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
-@@ -341,6 +341,61 @@ const DEVICES: usize = PADS + 2;
+@@ -341,6 +341,48 @@ const DEVICES: usize = PADS + 2;
  const HISTORY: usize = 32;
  const POLL: Duration = Duration::from_millis(8);
  
 +/// Pad buttons exclusively masked while Phone Hub is active (LT/RT and analog sticks pass through).
 +const PHONE_HIJACK_PAD_MASK: u32 =
 +    A | B | X | Y | UP | DOWN | LEFT | RIGHT | LEFT_SHOULDER | RIGHT_SHOULDER | RIGHT_STICK;
-+const PHONE_ENTER_PREEMPT_LEASE_MS: u64 = 260;
 +
 +/// Keyboard virtual keys exclusively masked while Phone Hub is active (PC native-phone aligned).
 +const fn is_phone_hijack_vk(vk: u8) -> bool {
@@ -811,33 +859,21 @@ index 90bc69284..79efedf75 100644
 +    )
 +}
 +
-+static PHONE_PREV_ENTER_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++fn phone_pad_mask(mode: larp_core::PhoneInput) -> u32 {
++    use larp_core::PhoneInput;
++    match mode {
++        PhoneInput::Game => 0,
++        PhoneInput::Hub => PHONE_HIJACK_PAD_MASK,
++        PhoneInput::Desktop | PhoneInput::DesktopCancel => PHONE_HIJACK_PAD_MASK & !B,
++    }
++}
 +
 +fn filter_phone_hub_input(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
-+    let r3_held = pads
-+        .iter()
-+        .flatten()
-+        .any(|p| (p.buttons & RIGHT_STICK) != 0);
-+    let key_mod_held = keys
-+        .iter()
-+        .any(|k| matches!(k.virtual_key, 0x11 | 0x12 | 0xA2 | 0xA3 | 0xA4 | 0xA5));
-+    let c_held = !key_mod_held && keys.iter().any(|k| k.virtual_key == b'C');
-+    let enter_held = r3_held || c_held;
-+    let prev_enter = PHONE_PREV_ENTER_HELD.swap(enter_held, Ordering::Relaxed);
-+
-+    if !larp_core::phone_input_hijacked()
-+        && enter_held
-+        && !prev_enter
-+        && larp_core::phone_rt_active()
-+        && larp_core::phone_hub_ready()
-+    {
-+        // Pre-swallow the 0th frame of R3/C so entering LarpPhone never leaks into the game.
-+        larp_core::set_phone_enter_preempt(PHONE_ENTER_PREEMPT_LEASE_MS);
-+    }
-+
-+    if larp_core::phone_input_hijacked() {
++    let mask = phone_pad_mask(larp_core::phone_input());
++    if mask != 0 {
 +        for pad in pads.iter_mut().flatten() {
-+            pad.buttons &= !PHONE_HIJACK_PAD_MASK;
++            pad.buttons &= !mask;
 +        }
 +        keys.retain(|k| !is_phone_hijack_vk(k.virtual_key));
 +    }
@@ -846,7 +882,7 @@ index 90bc69284..79efedf75 100644
  /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
  /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
  const FALLBACK_BUTTONS: [(u8, u32); 14] = [
-@@ -423,6 +478,10 @@ impl LastInput {
+@@ -423,6 +465,10 @@ impl LastInput {
  
  fn note_input(input: LastInput) {
      LAST_INPUT.store(input.code(), Ordering::Relaxed);
@@ -857,13 +893,12 @@ index 90bc69284..79efedf75 100644
  }
  
  /// The kind of device the player used last; `None` until any is used.
-@@ -1501,8 +1560,12 @@ impl State {
+@@ -1501,8 +1547,11 @@ impl State {
          if blocked {
              pads = pads.map(|p| p.map(|_| PadState::default()));
              keys.clear();
 -        } else if !keys.is_empty() {
 -            mouse::note_kbm_activity();
-+            PHONE_PREV_ENTER_HELD.store(false, Ordering::Relaxed);
 +        } else {
 +            filter_phone_hub_input(&mut pads, &mut keys);
 +            if !keys.is_empty() {
@@ -872,7 +907,7 @@ index 90bc69284..79efedf75 100644
          }
          if !keys.is_empty() {
              note_input(LastInput::KeyboardMouse);
-@@ -2260,7 +2323,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
+@@ -2260,7 +2309,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
  }
  extern "system" fn key_count(this: *const Reading) -> u32 {
      match &reading(this).value {
@@ -887,7 +922,7 @@ index 90bc69284..79efedf75 100644
          Value::Pad(_) => 0,
      }
  }
-@@ -2271,6 +2340,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -2271,6 +2326,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
      if out.is_null() {
          return 0;
      }
@@ -906,21 +941,19 @@ index 90bc69284..79efedf75 100644
      let n = keys.len().min(count as usize);
      // SAFETY: the title passes room for `count` keys.
      unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), out, n) };
-@@ -2279,8 +2360,12 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+@@ -2279,8 +2346,10 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
  extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bool {
      match &reading(this).value {
          Value::Pad(state) if !out.is_null() => {
 +            let mut filtered = *state;
-+            if larp_core::phone_input_hijacked() {
-+                filtered.buttons &= !PHONE_HIJACK_PAD_MASK;
-+            }
++            filtered.buttons &= !phone_pad_mask(larp_core::phone_input());
              // SAFETY: checked non-null.
 -            unsafe { out.write(*state) };
 +            unsafe { out.write(filtered) };
              true
          }
          _ => false,
-@@ -2965,3 +3050,122 @@ mod menu_share {
+@@ -2965,3 +3034,103 @@ mod menu_share {
          MENU_BUTTONS
      }
  }
@@ -934,11 +967,7 @@ index 90bc69284..79efedf75 100644
 +    }
 +
 +    fn reset_phone_state() {
-+        larp_core::set_phone_input_hijack(false, 0);
-+        larp_core::set_phone_enter_preempt(0);
-+        larp_core::set_phone_rt_active(0);
-+        larp_core::set_phone_hub_ready(false, 0);
-+        PHONE_PREV_ENTER_HELD.store(false, Ordering::Relaxed);
++        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
 +    }
 +
 +    static PHONE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -947,7 +976,7 @@ index 90bc69284..79efedf75 100644
 +    fn phone_hijack_masks_only_11_keys_and_preserves_triggers_sticks_and_wasd() {
 +        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 +        reset_phone_state();
-+        larp_core::set_phone_input_hijack(true, 1_000);
++        larp_core::set_phone_input(larp_core::PhoneInput::Hub, 1_000);
 +
 +        let mut pads: [Option<PadState>; PADS] = [
 +            Some(PadState {
@@ -1003,48 +1032,58 @@ index 90bc69284..79efedf75 100644
 +    }
 +
 +    #[test]
-+    fn enter_key_preempt_swallows_frame_zero_only_when_rt_and_hub_ready() {
++    fn phone_hijack_desktop_returns_only_back_to_the_game() {
 +        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-+        reset_phone_state();
-+
-+        // Hub not ready: R3 and C must pass through untouched.
-+        larp_core::set_phone_rt_active(1_000);
-+        let mut pads: [Option<PadState>; PADS] =
-+            [Some(PadState { buttons: RIGHT_STICK, ..Default::default() }), None, None, None];
-+        let mut keys = vec![mk_key(b'C')];
-+        filter_phone_hub_input(&mut pads, &mut keys);
-+        assert_eq!(pads[0].unwrap().buttons, RIGHT_STICK);
-+        assert_eq!(keys.len(), 1);
-+        assert!(!larp_core::phone_input_hijacked());
-+
-+        // Release first, then enable hub ready: rising edge must be swallowed on frame 0.
-+        let mut empty_pads: [Option<PadState>; PADS] = [Some(PadState::default()), None, None, None];
-+        let mut empty_keys = Vec::new();
-+        filter_phone_hub_input(&mut empty_pads, &mut empty_keys);
-+
-+        larp_core::set_phone_hub_ready(true, 1_500);
-+        let mut pads2: [Option<PadState>; PADS] = [
-+            Some(PadState { buttons: RIGHT_STICK, right_trigger: 0.5, ..Default::default() }),
-+            None,
-+            None,
-+            None,
-+        ];
-+        let mut keys2 = vec![mk_key(b'W')];
-+        filter_phone_hub_input(&mut pads2, &mut keys2);
-+        assert!(larp_core::phone_input_hijacked());
-+        assert_eq!(pads2[0].unwrap().buttons, 0);
-+        assert_eq!(pads2[0].unwrap().right_trigger, 0.5);
-+        assert_eq!(keys2.len(), 1);
-+
-+        // Clearing main hijack while preempt is active must NOT cancel preempt prematurely.
-+        larp_core::set_phone_input_hijack(false, 0);
-+        assert!(larp_core::phone_input_hijacked());
-+
++        for mode in [larp_core::PhoneInput::Desktop, larp_core::PhoneInput::DesktopCancel] {
++            larp_core::set_phone_input(mode, 1000);
++            let mut pads = [Some(PadState { buttons: PHONE_HIJACK_PAD_MASK, ..Default::default() }), None, None, None];
++            let mut keys = vec![mk_key(0x08), mk_key(b'C')];
++            filter_phone_hub_input(&mut pads, &mut keys);
++            assert_eq!(pads[0].unwrap().buttons, B);
++            assert!(keys.is_empty());
++        }
 +        reset_phone_state();
 +    }
++
++    #[test]
++    fn phone_hijack_never_preempts_entry_before_presentation() {
++        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        reset_phone_state();
++        let mut pads = [Some(PadState { buttons: RIGHT_STICK | A, ..Default::default() }), None, None, None];
++        let mut keys = vec![mk_key(b'C'), mk_key(0x0D)];
++        filter_phone_hub_input(&mut pads, &mut keys);
++        assert_eq!(pads[0].unwrap().buttons, RIGHT_STICK | A);
++        assert_eq!(keys.len(), 2);
++        assert!(!larp_core::phone_input_hijacked());
++    }
 +}
+diff --git a/crates/larp-hle/src/modules/gameinput/actions.rs b/crates/larp-hle/src/modules/gameinput/actions.rs
+index 0d9fc69df..2607b5aaa 100644
+--- a/crates/larp-hle/src/modules/gameinput/actions.rs
++++ b/crates/larp-hle/src/modules/gameinput/actions.rs
+@@ -1930,7 +1930,9 @@ fn update_with_scratch(scratch: &mut FrameScratch) {
+     let allow_dialog_confirm = FRONTEND_CONFIRM.with(|gate| gate.borrow_mut().allow_cancel(scene == Scene::FrontendDialog, enter_held));
+     let phone = scene == Scene::Phone;
+     let incoming_call = incoming_phone_call(scene, contexts);
+-    let phone_key_held = binding_value(&bindings, hashes, 56, keys, buttons) > 0.0
++    // Desktop Backspace/RMB maps to cellphone cancel only, never to combat or menus.
++    let desktop_cancel = phone && !incoming_call && larp_core::phone_input() == larp_core::PhoneInput::DesktopCancel;
++    let phone_key_held = desktop_cancel || binding_value(&bindings, hashes, 56, keys, buttons) > 0.0
+         || (phone && [375, 387, 397, 426].into_iter().any(|index| binding_value(&bindings, hashes, index, keys, buttons) > 0.0));
+     let phone_wait_release = PHONE_TOGGLE.with(|gate| gate.borrow_mut().update(phone, phone_key_held));
+     thread_local! {
+@@ -1982,6 +1984,9 @@ fn update_with_scratch(scratch: &mut FrameScratch) {
+             let binding_keys = if scene == Scene::GrappleCounter { counter_filtered.as_slice() } else { game_keys };
+             let action_wheel = if scene == Scene::Fishing { 0 } else { wheel };
+             let mut value = evaluate(binding, binding_keys, action_buttons, if direct_look || puzzle != mouse::PuzzleMode::None { 0.0 } else { dx }, if direct_look || puzzle != mouse::PuzzleMode::None { 0.0 } else { dy }, action_wheel);
++            if desktop_cancel && Some(hash) == hashes.get(375).copied() {
++                value = 1.0;
++            }
+             if !counter_mouse && [309, 310].into_iter().any(|index| Some(hash) == hashes.get(index).copied())
+                 && crate::vehicle::is_unarmed() == Some(true) && mouse::bound_vk_held(action_keys, buttons, 0x01) { value = 1.0; }
+             if value != 0.0 { current.insert(hash, value); }
 diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
-index d8482826c..6bd426b41 100644
+index d8482826c..c9a4b542f 100644
 --- a/crates/larp-hle/src/modules/gameinput/mouse.rs
 +++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
 @@ -2034,6 +2034,9 @@ pub(super) fn action_bindings() -> Arc<Vec<super::actions::Binding>> {
@@ -1081,20 +1120,10 @@ index d8482826c..6bd426b41 100644
                  mouse_down(MB_RIGHT);
                  note_direct_press(MB_RIGHT);
              }
-@@ -4043,6 +4056,21 @@ pub fn handle_window_message(
+@@ -4043,6 +4056,11 @@ pub fn handle_window_message(
                  return true;
              }
              if owns_capture(target) {
-+                if !larp_core::phone_input_hijacked()
-+                    && larp_core::phone_rt_active()
-+                    && larp_core::phone_hub_ready()
-+                {
-+                    // Pre-swallow frame 0 of MMB toggle so entering LarpPhone never leaks into the game.
-+                    larp_core::set_phone_enter_preempt(260);
-+                    note_kbm_activity();
-+                    super::note_input(super::LastInput::KeyboardMouse);
-+                    return false;
-+                }
 +                if larp_core::phone_input_hijacked() {
 +                    note_kbm_activity();
 +                    super::note_input(super::LastInput::KeyboardMouse);
@@ -1103,7 +1132,7 @@ index d8482826c..6bd426b41 100644
                  mouse_down(MB_MIDDLE);
                  note_direct_press(MB_MIDDLE);
              }
-@@ -4067,6 +4095,10 @@ pub fn handle_window_message(
+@@ -4067,6 +4085,10 @@ pub fn handle_window_message(
              }
              if owns_capture(target) {
                  note_kbm_activity();
@@ -1114,7 +1143,7 @@ index d8482826c..6bd426b41 100644
                  if hi == 1 {
                      mouse_down(MB_X1);
                      note_direct_press(MB_X1);
-@@ -4097,6 +4129,11 @@ pub fn handle_window_message(
+@@ -4097,6 +4119,11 @@ pub fn handle_window_message(
              if owns_capture(target) {
                  note_kbm_activity();
                  let delta = ((wparam >> 16) as u16) as i16;
@@ -1126,7 +1155,7 @@ index d8482826c..6bd426b41 100644
                  let signed = if WHEEL_INVERT.load(Ordering::Relaxed) {
                      -i32::from(delta)
                  } else {
-@@ -5222,6 +5259,9 @@ fn mouse_down(bit: u32) {
+@@ -5222,6 +5249,9 @@ fn mouse_down(bit: u32) {
  /// held is taken with it and can't show again after its up.
  fn polled_mouse_buttons(captured: bool) -> u32 {
      let state = MOUSE_BUTTONS.fetch_and(HELD, Ordering::Relaxed);
@@ -1136,3 +1165,54 @@ index d8482826c..6bd426b41 100644
      if captured {
          (state | state >> PRESSED_SHIFT) & HELD
      } else {
+diff --git a/crates/larp-hle/src/weather.rs b/crates/larp-hle/src/weather.rs
+index d5a7d22b2..89d14a7cb 100644
+--- a/crates/larp-hle/src/weather.rs
++++ b/crates/larp-hle/src/weather.rs
+@@ -216,6 +216,11 @@ pub fn saved(container: &str) {
+ /// yet.
+ pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
+     // SAFETY: the caller's promise.
++    // Phone time is independent of the optional weather fix. Only use the
++    // known image layout and a checked OS copy across game/render threads.
++    if blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD) && CLOCK + size_of::<Clock>() <= size {
++        let _ = larp_core::PHONE_CLOCK.set(Box::new(move || phone_minutes(base + CLOCK)));
++    }
+     PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
+ }
+ 
+@@ -344,6 +349,16 @@ struct Clock {
+ 
+ const _: () = assert!(size_of::<Clock>() == 32);
+ 
++fn phone_minutes(addr: usize) -> Option<u32> {
++    let mut bytes = [0u8; size_of::<Clock>()];
++    if !copy(addr, &mut bytes) {
++        return None;
++    }
++    // SAFETY: repr(C) with eight i32 fields, so all bit patterns are valid.
++    let clock = unsafe { std::mem::transmute::<[u8; 32], Clock>(bytes) };
++    clock_valid(&clock).then(|| (clock.hour * 60 + clock.minute) as u32)
++}
++
+ fn clock_valid(c: &Clock) -> bool {
+     (0..12).contains(&c.month)
+         && (1..=31).contains(&c.day)
+@@ -800,6 +815,17 @@ unsafe fn locked(base: usize, inside: impl FnOnce()) {
+ mod tests {
+     use super::*;
+ 
++    #[cfg(windows)]
++    #[test]
++    fn phone_clock_reads_title_minutes() {
++        let read = |c: &Clock| phone_minutes(std::ptr::from_ref(c) as usize);
++        assert_eq!(read(&mk_clock(2026, 0, 1, 23, 59)), Some(1439));
++        assert_eq!(read(&mk_clock(2026, 0, 2, 0, 0)), Some(0));
++        assert_eq!(read(&mk_clock(2026, 0, 2, 24, 0)), None);
++        assert_eq!(read(&Clock::default()), None);
++        assert_eq!(phone_minutes(0), None);
++    }
++
+     fn mk_clock(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Clock {
+         Clock { weekday: 0, day, month, year, hour, minute, second: 0, ms: 0 }
+     }

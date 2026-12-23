@@ -50,6 +50,12 @@ impl ShmMapping {
     }
 
     #[inline]
+    fn input_ack(&self) -> &AtomicU64 {
+        // LPS1 +56, aligned and inside the 64-byte mapping header.
+        unsafe { &*self.ptr.add(56).cast::<AtomicU64>() }
+    }
+
+    #[inline]
     fn reading_slot_atomic(&self) -> &AtomicU32 {
         unsafe { &*self.ptr.add(52).cast::<AtomicU32>() }
     }
@@ -85,6 +91,12 @@ impl ShmHeartbeat {
             .heartbeat_atomic()
             .store(heartbeat_ms, Ordering::Relaxed);
         fence(Ordering::Release);
+    }
+
+    pub fn input_acknowledged(&self, now_ms: u64) -> bool {
+        let ack = self.mapping.input_ack().load(Ordering::Acquire);
+        // Match HIJACK_LEASE_MS in the game patch. A cleared ack still revokes immediately.
+        ack != 0 && now_ms.checked_sub(ack).is_some_and(|age| age < 300) && self.has_published_frame()
     }
 
     pub fn has_published_frame(&self) -> bool {
@@ -230,6 +242,8 @@ impl ShmWriter {
     }
 
     pub fn publish_idle(&mut self, heartbeat_ms: u64, flags: u32) {
+        self.mapping.input_ack().store(0, Ordering::Release);
+        let flags = flags & !crate::FLAG_HIJACK_INPUT;
         self.mapping
             .flags_atomic()
             .store(flags | FLAG_TRIPLE_BUFFER, Ordering::Relaxed);
@@ -321,7 +335,13 @@ impl StatusReader {
         }
         let mut raw = [0u8; STATUS_SHM_SIZE];
         unsafe {
-            ptr::copy_nonoverlapping(self.ptr, raw.as_mut_ptr(), STATUS_SHM_SIZE);
+            // LPST +8 is the producer's release-published native render sequence.
+            let seq = (&*self.ptr.add(8).cast::<AtomicU64>()).load(Ordering::Acquire);
+            ptr::copy_nonoverlapping(self.ptr, raw.as_mut_ptr(), 8);
+            raw[8..16].copy_from_slice(&seq.to_le_bytes());
+            ptr::copy_nonoverlapping(self.ptr.add(16), raw.as_mut_ptr().add(16), 64 - 16);
+            let clock = (&*self.ptr.add(64).cast::<AtomicU32>()).load(Ordering::Acquire);
+            raw[64..68].copy_from_slice(&clock.to_le_bytes());
         }
         LpstStatus::decode(&raw)
     }
@@ -590,6 +610,25 @@ mod tests {
             CloseHandle(handle);
         }
         ok
+    }
+
+    #[test]
+    fn input_ack_requires_present_and_expires_on_idle_or_stall() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let mut writer = ShmWriter::create(&format!(r"Local\LarpInputTest_{nonce}"), 8, 8).unwrap();
+        let hb = writer.heartbeat_handle();
+        writer.publish_bgra(&[0x11; 256], 100, crate::FLAG_HIJACK_INPUT);
+        assert!(!hb.input_acknowledged(100));
+        writer.mapping.input_ack().store(100, Ordering::Release);
+        assert!(hb.input_acknowledged(110));
+        assert!(hb.input_acknowledged(230));
+        assert!(hb.input_acknowledged(399));
+        assert!(!hb.input_acknowledged(400));
+        writer.publish_idle(120, crate::FLAG_HIJACK_INPUT);
+        assert_eq!(writer.mapping.flags_atomic().load(Ordering::Acquire) & crate::FLAG_HIJACK_INPUT, 0);
+        assert!(!hb.input_acknowledged(121));
+        writer.publish_bgra(&[0x22; 256], 122, crate::FLAG_HIJACK_INPUT);
+        assert!(!hb.input_acknowledged(123));
     }
 
     #[test]

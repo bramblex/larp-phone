@@ -21,6 +21,7 @@ const ACTIVE_FRAME_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug)]
 struct FrameGateState {
+    generation: u64,
     active_app_id: Option<String>,
     overlay_active: bool,
     deactivated_at: HashMap<String, Instant>,
@@ -30,6 +31,7 @@ struct FrameGateState {
 impl Default for FrameGateState {
     fn default() -> Self {
         Self {
+            generation: 0,
             active_app_id: None,
             overlay_active: false,
             deactivated_at: HashMap::new(),
@@ -100,13 +102,14 @@ impl FramePipeCoordinator {
                 if let Some(ref next) = next_app_id {
                     g.deactivated_at.remove(next);
                 }
+                g.generation = g.generation.wrapping_add(1);
+                self.active_app_has_frame.store(false, Ordering::Release);
                 g.active_app_id = next_app_id.clone();
                 g.overlay_active = false;
                 changed = true;
             }
         });
         if changed {
-            self.active_app_has_frame.store(false, Ordering::Release);
             let mut ov = self.overlay_state.lock().unwrap_or_else(|e| e.into_inner());
             ov.clean_base_bgra = None;
             ov.overlay_bgra = None;
@@ -125,14 +128,18 @@ impl FramePipeCoordinator {
         w.publish_bgra(pixels, self.now_ms(), flags);
     }
 
-    /// Refreshes heartbeat via `ShmWriter` when no OS frame is active yet (`active = false` zeroes `seq`).
-    pub fn refresh_os_heartbeat(&self, flags: u32, active: bool) {
-        if active {
-            self.heartbeat.refresh(self.now_ms(), flags);
+    pub fn input_acknowledged(&self) -> bool {
+        self.heartbeat.input_acknowledged(self.now_ms())
+    }
+
+    pub fn refresh_os_heartbeat(&self, extra_flags: u32) {
+        // An old WebView capture sequence is not evidence of a current stream frame.
+        let flags = if self.heartbeat.has_published_frame() {
+            FLAG_HUB_READY | FLAG_HIJACK_INPUT | extra_flags
         } else {
-            let mut w = self.stream_fb.blocking_lock();
-            w.refresh_heartbeat(self.now_ms(), flags, false);
-        }
+            FLAG_HUB_READY
+        };
+        self.heartbeat.refresh(self.now_ms(), flags);
     }
 
     /// Activates/updates the transient OS overlay (Toast / Hold-Exit progress bar) on top of the active app frame.
@@ -331,6 +338,7 @@ async fn handle_pipe_client(mut pipe: NamedPipeServer, coord: Arc<FramePipeCoord
 
         // Tier 2: Exclusive foreground direct `ReadFile` into `Local\LarpPhoneStreamFB` next free slot
         let mut writer = coord.stream_fb.lock().await;
+        let generation = gate_rx.borrow().generation;
         // Re-verify active after acquiring mutex
         if gate_rx.borrow().active_app_id.as_deref() != Some(app_id.as_str()) {
             drop(writer);
@@ -355,7 +363,12 @@ async fn handle_pipe_client(mut pipe: NamedPipeServer, coord: Arc<FramePipeCoord
             flip_y_in_place(slot_slice, DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
         }
 
-        if gate_rx.borrow().overlay_active {
+        // Keep the watch read guard through commit, including the first-frame flag.
+        let gate = gate_rx.borrow();
+        if gate.shutdown || gate.generation != generation || gate.active_app_id.as_deref() != Some(&app_id) {
+            continue;
+        }
+        if gate.overlay_active {
             let mut ov = coord.overlay_state.lock().unwrap_or_else(|e| e.into_inner());
             match ov.clean_base_bgra.as_mut() {
                 Some(buf) if buf.len() == slot_slice.len() => buf.copy_from_slice(slot_slice),

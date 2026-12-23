@@ -8,7 +8,7 @@ use larp_phone_protocol::shm::{HudShmWriter, StatusReader};
 use larp_phone_protocol::{
     AppCapabilities, AppProfile, AppRuntime, AppToPhoneMessage, AudioFocusAction,
     DEFAULT_CTRL_PIPE, DEFAULT_HEIGHT, DEFAULT_HUD_SHM, DEFAULT_STATUS_SHM, DEFAULT_WIDTH,
-    FLAG_HIJACK_INPUT, FLAG_HUB_READY, HudAnchor, HudOverlayPacket, HudPriority, LOCALE_AUTO,
+    FLAG_DESKTOP_BACK, FLAG_KBM_CANCEL, FLAG_HIJACK_INPUT, FLAG_HUB_READY, HudAnchor, HudOverlayPacket, HudPriority, LOCALE_AUTO,
     LOCALE_EN_US, LOCALE_ZH_CN, LifecycleState, LogicalKey, PHONE_PROTOCOL_VERSION,
     PhoneToAppMessage, normalize_locale_pref, parse_hex_rgb,
 };
@@ -38,8 +38,56 @@ use crate::music::{MusicEngine, MusicSnapshot};
 pub const HOME_GRID_COLS: usize = 3;
 pub const HOME_GRID_ROWS: usize = 4;
 pub const HOME_PAGE_SIZE: usize = HOME_GRID_COLS * HOME_GRID_ROWS;
-const PHONE_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
-const EXIT_GRACE_DURATION: Duration = Duration::from_millis(220);
+// Preserve an app through a missed RT observation. This never extends input ownership.
+const APP_SUSPEND_DELAY: Duration = Duration::from_millis(100);
+const RT_STALL_TIMEOUT: Duration = Duration::from_millis(180);
+
+#[derive(Default)]
+struct NativePhone {
+    last_hit: Option<(u64, Instant)>,
+    missing_since: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeVisibility {
+    Open,
+    Missing,
+    Closed,
+}
+
+impl NativePhone {
+    fn observe(&mut self, seq: Option<u64>, now: Instant) -> NativeVisibility {
+        match seq {
+            None => {
+                *self = Self::default();
+                NativeVisibility::Closed
+            }
+            Some(0) => {
+                let since = *self.missing_since.get_or_insert(now);
+                if self.last_hit.is_some() && now.saturating_duration_since(since) < APP_SUSPEND_DELAY {
+                    NativeVisibility::Missing
+                } else {
+                    self.last_hit = None;
+                    NativeVisibility::Closed
+                }
+            }
+            Some(n) => {
+                self.missing_since = None;
+                if let Some((prev, at)) = self.last_hit {
+                    if prev == n {
+                        return if now.saturating_duration_since(at) < RT_STALL_TIMEOUT {
+                            NativeVisibility::Open
+                        } else {
+                            NativeVisibility::Closed
+                        };
+                    }
+                }
+                self.last_hit = Some((n, now));
+                NativeVisibility::Open
+            }
+        }
+    }
+}
 const WORKSPACE_SCAN_INTERVAL: Duration = Duration::from_millis(1500);
 const SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_millis(800);
 
@@ -365,7 +413,7 @@ impl Default for SettingsUiState {
 }
 
 const OVERLAY_SETTINGS_COUNT: usize = 7;
-const SYSTEM_TAB_SETTINGS_COUNT: usize = 5;
+const SYSTEM_TAB_SETTINGS_COUNT: usize = 4;
 
 #[derive(Clone, Debug)]
 struct ActiveHudNotification {
@@ -381,6 +429,19 @@ struct LiveApp {
     conn_id: u64,
     tx: UnboundedSender<PhoneToAppMessage>,
     meta: EphemeralAppMeta,
+    held_keys: std::collections::HashSet<LogicalKey>,
+}
+
+impl LiveApp {
+    fn release_keys(&mut self) {
+        for key in self.held_keys.drain() {
+            let _ = self.tx.send(PhoneToAppMessage::Input {
+                key,
+                phase: KeyPhase::Release.as_str().into(),
+                repeat: false,
+            });
+        }
+    }
 }
 
 pub struct PhoneShared {
@@ -485,21 +546,21 @@ pub fn run_phone_loop(
     } else {
         PhoneState::Closed
     };
-    let mut prefer_phone_on_open = shared.snapshot_config().prefer_phone_on_open;
+    let last_ui_path = shared.config_path.with_extension("last-ui");
+    let mut last_larp = read_last_ui(&last_ui_path);
     let mut live_game_locale: Option<String> = shared.snapshot_status().game_locale;
     let mut active_locale: &'static str = shared
         .snapshot_config()
         .resolve_effective_locale(&shared.config_path, live_game_locale.as_deref());
     let mut view = HomeView::Desktop;
+    let mut desktop_back = DesktopBack::default();
     let mut music_tab = MusicTab::Player;
     let mut music_settings_focus: usize = 0;
     let mut settings_ui = SettingsUiState::default();
     let mut home_focus: usize = 0;
     let mut active_app_id: Option<String> = None;
-    let mut grace_until: Option<Instant> = None;
 
-    let mut last_rt_seq: Option<u64> = None;
-    let mut last_rt_change = Instant::now();
+    let mut native_phone = NativePhone::default();
     let mut last_status_reopen = Instant::now();
 
     let mut live_apps: HashMap<String, LiveApp> = HashMap::new();
@@ -598,7 +659,6 @@ pub fn run_phone_loop(
                     new_cfg.overlay.sanitize();
                     new_cfg.theme = crate::config::normalize_theme(&new_cfg.theme);
                     new_cfg.locale = normalize_locale_pref(&new_cfg.locale).to_string();
-                    prefer_phone_on_open = new_cfg.prefer_phone_on_open;
                     let next_locale = new_cfg.resolve_effective_locale(
                         &shared.config_path,
                         live_game_locale.as_deref(),
@@ -754,6 +814,7 @@ pub fn run_phone_loop(
                         LiveApp {
                             conn_id,
                             tx: tx.clone(),
+                            held_keys: Default::default(),
                             meta: EphemeralAppMeta {
                                 display_name: name,
                                 subtitle,
@@ -940,25 +1001,20 @@ pub fn run_phone_loop(
                     }
                 }
                 PhoneCommand::WebForceEnterPhone => {
-                    set_prefer_phone_on_open(&shared, &mut prefer_phone_on_open, true);
                     if state != PhoneState::PhoneHome && state != PhoneState::AppActive {
                         state = PhoneState::PhoneHome;
                         view = HomeView::Desktop;
-                        grace_until = None;
                     }
                 }
                 PhoneCommand::WebForceExitToNative => {
-                    set_prefer_phone_on_open(&shared, &mut prefer_phone_on_open, false);
                     exit_to_native(
                         &mut state,
                         &mut active_app_id,
-                        &mut grace_until,
                         &frame_coord,
                         &live_apps,
                         &resolved_cache,
                         &shared.music,
                         &mut poller,
-                        false,
                     );
                 }
                 PhoneCommand::WebForceExitApp => {
@@ -1123,57 +1179,35 @@ pub fn run_phone_loop(
                 }
             }
         }
+        let visibility = native_phone.observe(status_sample.map(|st| st.rt_hit_seq), now);
         if !opts.always_open {
-            match status_sample {
-                Some(st) if st.rt_hit_seq > 0 => {
-                    if last_rt_seq != Some(st.rt_hit_seq) {
-                        last_rt_seq = Some(st.rt_hit_seq);
-                        last_rt_change = now;
-                        if state == PhoneState::Closed {
-                            grace_until = None;
-                            if prefer_phone_on_open {
-                                state = PhoneState::PhoneHome;
-                                view = HomeView::Desktop;
-                            } else {
-                                state = PhoneState::Native;
-                            }
-                        }
-                    } else if state != PhoneState::Closed
-                        && now.saturating_duration_since(last_rt_change) >= PHONE_CLOSE_TIMEOUT
-                    {
-                        handle_phone_closed(
-                            &mut state,
-                            &mut active_app_id,
-                            &mut grace_until,
-                            &frame_coord,
-                            &live_apps,
-                            &resolved_cache,
-                            &shared.music,
-                            &mut poller,
-                        );
+            match visibility {
+                NativeVisibility::Open if state == PhoneState::Closed => {
+                    if last_larp {
+                        state = PhoneState::PhoneHome;
+                        view = HomeView::Desktop;
+                    } else {
+                        state = PhoneState::Native;
                     }
                 }
-                _ => {
-                    if state != PhoneState::Closed {
-                        handle_phone_closed(
-                            &mut state,
-                            &mut active_app_id,
-                            &mut grace_until,
-                            &frame_coord,
-                            &live_apps,
-                            &resolved_cache,
-                            &shared.music,
-                            &mut poller,
-                        );
-                    }
-                    if status_sample.is_none()
-                        && now.saturating_duration_since(last_status_reopen) >= Duration::from_secs(2)
-                    {
-                        status_reader.close();
-                        last_rt_seq = None;
-                        last_status_reopen = now;
-                    }
+                NativeVisibility::Closed if state != PhoneState::Closed => {
+                    handle_phone_closed(
+                        &mut state,
+                        &mut active_app_id,
+                        &frame_coord,
+                        &live_apps,
+                        &resolved_cache,
+                        &shared.music,
+                        &mut poller,
+                    );
                 }
+                _ => {}
+            }
+            if status_sample.is_none()
+                && now.saturating_duration_since(last_status_reopen) >= Duration::from_secs(2)
+            {
+                status_reader.close();
+                last_status_reopen = now;
             }
         }
 
@@ -1184,7 +1218,21 @@ pub fn run_phone_loop(
             PhoneState::PhoneHome => InputMode::HubHome,
             PhoneState::AppActive => InputMode::AppActive,
         };
-        for action in poller.poll(input_mode, now, lpst_wheel_up, lpst_wheel_down, lpst_input_kind) {
+        // Sample held keys even while hidden so restoring the phone cannot replay a press.
+        let can_interact = opts.always_open
+            || (visibility == NativeVisibility::Open
+                && (input_mode == InputMode::Native || frame_coord.input_acknowledged()));
+        let actions = poller.poll(input_mode, now, lpst_wheel_up, lpst_wheel_down, lpst_input_kind);
+        if !can_interact {
+            poller.reset_hold();
+        }
+        // A short RT gap need not suspend the app, but it must end any held input.
+        for (id, app) in &mut live_apps {
+            if !can_interact || active_app_id.as_ref() != Some(id) || state != PhoneState::AppActive {
+                app.release_keys();
+            }
+        }
+        for action in actions.into_iter().filter(|_| can_interact) {
             match action {
                 InputAction::InputModeChanged(next_dev_mode) => {
                     for app in live_apps.values() {
@@ -1192,27 +1240,21 @@ pub fn run_phone_loop(
                     }
                 }
                 InputAction::EnterHub => {
-                    set_prefer_phone_on_open(&shared, &mut prefer_phone_on_open, true);
                     if state == PhoneState::Native {
                         state = PhoneState::PhoneHome;
                         view = HomeView::Desktop;
-                        grace_until = None;
                     }
                 }
                 InputAction::ExitToNative => {
-                    set_prefer_phone_on_open(&shared, &mut prefer_phone_on_open, false);
                     exit_to_native(
                         &mut state,
                         &mut active_app_id,
-                        &mut grace_until,
                         &frame_coord,
                         &live_apps,
                         &resolved_cache,
                         &shared.music,
                         &mut poller,
-                        true,
                     );
-                    frame_coord.publish_idle(FLAG_HUB_READY | FLAG_HIJACK_INPUT);
                 }
                 InputAction::ForceExitApp => {
                     exit_active_app_to_home(
@@ -1234,9 +1276,12 @@ pub fn run_phone_loop(
                 InputAction::Key { key, phase, from_wheel } => match state {
                     PhoneState::AppActive => {
                         if let Some(ref app_id) = active_app_id {
-                            if let Some(a) = live_apps.get(app_id) {
-                                let wants_release = app_wants_key_release(app_id, &live_apps, &resolved_cache);
-                                if phase != KeyPhase::Release || wants_release {
+                            let wants_release = app_wants_key_release(app_id, &live_apps, &resolved_cache);
+                            if let Some(a) = live_apps.get_mut(app_id) {
+                                if wants_release && !from_wheel && phase == KeyPhase::Press {
+                                    a.held_keys.insert(key);
+                                }
+                                if phase != KeyPhase::Release || a.held_keys.remove(&key) {
                                     let _ = a.tx.send(PhoneToAppMessage::Input {
                                         key,
                                         phase: phase.as_str().into(),
@@ -1272,7 +1317,6 @@ pub fn run_phone_loop(
                                     &mut state,
                                     &mut view,
                                     &mut active_app_id,
-                                    &mut grace_until,
                                     &frame_coord,
                                     &live_apps,
                                     &mut spawned,
@@ -1312,7 +1356,6 @@ pub fn run_phone_loop(
                                     key,
                                     &mut view,
                                     &mut settings_ui,
-                                    &mut prefer_phone_on_open,
                                     &mut active_locale,
                                     live_game_locale.as_deref(),
                                     &shared,
@@ -1337,6 +1380,12 @@ pub fn run_phone_loop(
         }
 
         // 5. Render & publish via built-in WebView2 OS UI or active App FramePipeServer
+        // Observe all transitions, including desktop Back and manager commands.
+        // Only an acknowledged LarpPhone frame counts as use of the replacement UI.
+        if !opts.always_open && visibility == NativeVisibility::Open {
+            remember_ui(&last_ui_path, &mut last_larp, state, frame_coord.input_acknowledged());
+        }
+
         let hold_prog = if state == PhoneState::AppActive {
             poller.hold_back_progress(now)
         } else {
@@ -1344,21 +1393,18 @@ pub fn run_phone_loop(
         };
         let toast_text = toast.as_ref().map(|(t, _)| t.clone());
         let hold_uses_r3 = poller.hold_exit_uses_r3();
+        let old_back_flags = desktop_back.flags;
+        let back_flags = desktop_back.update(
+            state == PhoneState::PhoneHome && view == HomeView::Desktop && can_interact,
+            poller.back_held(),
+            poller.kbm_back_held(),
+        );
 
         match state {
             PhoneState::Closed | PhoneState::Native => {
                 os_webview.set_capture_active(false);
-                let in_grace = grace_until.is_some_and(|u| now < u);
-                if !in_grace {
-                    grace_until = None;
-                }
                 if now.saturating_duration_since(last_heartbeat) >= Duration::from_millis(50) {
-                    let flags = if in_grace {
-                        FLAG_HUB_READY | FLAG_HIJACK_INPUT
-                    } else {
-                        FLAG_HUB_READY
-                    };
-                    frame_coord.publish_idle(flags);
+                    frame_coord.publish_idle(FLAG_HUB_READY);
                     last_heartbeat = now;
                 }
             }
@@ -1399,7 +1445,7 @@ pub fn run_phone_loop(
                         "locale": active_locale,
                         "locale_pref": cfg.effective_locale_pref(),
                         "game_locale": live_game_locale,
-                        "clock": current_clock_hhmm(),
+                        "clock": phone_clock_hhmm(status_sample.and_then(|s| s.game_minutes), opts.always_open),
                         "active_profile": active_prof,
                         "tiles": tiles,
                         "focus": home_focus,
@@ -1429,10 +1475,12 @@ pub fn run_phone_loop(
                 }
 
                 if os_webview.copy_latest_frame(&mut frame_buf, &mut last_os_frame_seq) {
-                    frame_coord.publish_os_bgra(&frame_buf, FLAG_HUB_READY | FLAG_HIJACK_INPUT);
+                    frame_coord.publish_os_bgra(&frame_buf, FLAG_HUB_READY | FLAG_HIJACK_INPUT | back_flags);
                     last_heartbeat = now;
-                } else if now.saturating_duration_since(last_heartbeat) >= Duration::from_millis(50) {
-                    frame_coord.refresh_os_heartbeat(FLAG_HUB_READY | FLAG_HIJACK_INPUT, last_os_frame_seq > 0);
+                } else if old_back_flags != back_flags
+                    || now.saturating_duration_since(last_heartbeat) >= Duration::from_millis(50)
+                {
+                    frame_coord.refresh_os_heartbeat(back_flags);
                     last_heartbeat = now;
                 }
             }
@@ -1492,7 +1540,7 @@ pub fn run_phone_loop(
                             "screen": "loading",
                             "theme": shared.snapshot_config().effective_theme(),
                             "locale": active_locale,
-                            "clock": current_clock_hhmm(),
+                            "clock": phone_clock_hhmm(status_sample.and_then(|s| s.game_minutes), opts.always_open),
                             "music_playing": shared.music.snapshot().playing,
                             "loading_id": app_id,
                             "loading_has_icon": loading_has_icon,
@@ -1514,8 +1562,8 @@ pub fn run_phone_loop(
                     if os_webview.copy_latest_frame(&mut frame_buf, &mut last_os_frame_seq) {
                         frame_coord.publish_os_bgra(&frame_buf, FLAG_HUB_READY | FLAG_HIJACK_INPUT);
                         last_heartbeat = now;
-                    } else if now.saturating_duration_since(last_heartbeat) >= Duration::from_millis(50) {
-                        frame_coord.refresh_os_heartbeat(FLAG_HUB_READY | FLAG_HIJACK_INPUT, last_os_frame_seq > 0);
+                    } else if old_back_flags != 0 || now.saturating_duration_since(last_heartbeat) >= Duration::from_millis(50) {
+                        frame_coord.refresh_os_heartbeat(0);
                         last_heartbeat = now;
                     }
                 }
@@ -1686,7 +1734,6 @@ fn app_wants_key_release(app_id: &str, live: &HashMap<String, LiveApp>, resolved
 fn handle_phone_closed(
     state: &mut PhoneState,
     active_app_id: &mut Option<String>,
-    grace_until: &mut Option<Instant>,
     frame_coord: &FramePipeCoordinator,
     live_apps: &HashMap<String, LiveApp>,
     resolved: &[ResolvedApp],
@@ -1704,7 +1751,6 @@ fn handle_phone_closed(
         }
     }
     *state = PhoneState::Closed;
-    *grace_until = None;
     frame_coord.set_active_app(None);
     poller.set_disable_hold_exit(false);
     poller.reset_hold();
@@ -1715,13 +1761,11 @@ fn handle_phone_closed(
 fn exit_to_native(
     state: &mut PhoneState,
     active_app_id: &mut Option<String>,
-    grace_until: &mut Option<Instant>,
     frame_coord: &FramePipeCoordinator,
     live_apps: &HashMap<String, LiveApp>,
     resolved: &[ResolvedApp],
     music: &MusicEngine,
     poller: &mut InputPoller,
-    with_grace: bool,
 ) {
     if let Some(app_id) = active_app_id.take() {
         if !app_has_background_audio(&app_id, live_apps, resolved) {
@@ -1737,11 +1781,7 @@ fn exit_to_native(
     frame_coord.set_active_app(None);
     poller.set_disable_hold_exit(false);
     poller.reset_hold();
-    *grace_until = if with_grace {
-        Some(Instant::now() + EXIT_GRACE_DURATION)
-    } else {
-        None
-    };
+    frame_coord.publish_idle(FLAG_HUB_READY);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1934,6 +1974,25 @@ fn inject_app_runtime_env(cmd: &mut Command, entry: &ResolvedApp) {
     }
 }
 
+#[derive(Default)]
+struct DesktopBack {
+    flags: u32,
+}
+
+impl DesktopBack {
+    fn update(&mut self, desktop: bool, held: bool, kbm: bool) -> u32 {
+        // Never forward the tail of the press that returned from an app or submenu.
+        self.flags = if !desktop || (held && self.flags == 0) {
+            0
+        } else if kbm {
+            FLAG_DESKTOP_BACK | FLAG_KBM_CANCEL
+        } else {
+            FLAG_DESKTOP_BACK
+        };
+        self.flags
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_desktop_key(
     key: LogicalKey,
@@ -1945,7 +2004,6 @@ fn handle_desktop_key(
     state: &mut PhoneState,
     view: &mut HomeView,
     active_app_id: &mut Option<String>,
-    grace_until: &mut Option<Instant>,
     frame_coord: &FramePipeCoordinator,
     live_apps: &HashMap<String, LiveApp>,
     spawned: &mut AppProcessManager,
@@ -1984,35 +2042,32 @@ fn handle_desktop_key(
                 }
             }
         }
-        LogicalKey::Back => {
-            exit_to_native(
-                state,
-                active_app_id,
-                grace_until,
-                frame_coord,
-                live_apps,
-                resolved,
-                music,
-                poller,
-                true,
-            );
-            frame_coord.publish_idle(FLAG_HUB_READY | FLAG_HIJACK_INPUT);
-        }
+        // The game closes the native phone. Keep replacing its texture through the animation.
+        LogicalKey::Back => {}
         LogicalKey::Fn1 => music.toggle(),
         LogicalKey::Fn2 => music.next(),
     }
     None
 }
 
-fn set_prefer_phone_on_open(shared: &PhoneShared, slot: &mut bool, val: bool) {
-    if *slot == val {
+fn read_last_ui(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| s.trim() == "larp-phone")
+}
+
+fn remember_ui(path: &Path, last_larp: &mut bool, state: PhoneState, presented: bool) {
+    let current = match state {
+        PhoneState::Native => false,
+        PhoneState::PhoneHome | PhoneState::AppActive if presented => true,
+        _ => return,
+    };
+    if *last_larp == current {
         return;
     }
-    *slot = val;
-    let mut cfg = shared.config.lock().unwrap_or_else(|e| e.into_inner());
-    if cfg.prefer_phone_on_open != val {
-        cfg.prefer_phone_on_open = val;
-        let _ = cfg.save(&shared.config_path);
+    *last_larp = current;
+    let tmp = path.with_extension("last-ui.tmp");
+    let value = if current { "larp-phone" } else { "native" };
+    if let Err(err) = std::fs::write(&tmp, value).and_then(|_| std::fs::rename(&tmp, path)) {
+        tracing::warn!(%err, "could not persist last phone interface");
     }
 }
 
@@ -2339,7 +2394,6 @@ fn build_settings_dto(
         "locale": locale,
         "locale_pref": cfg.effective_locale_pref(),
         "game_locale": game_locale,
-        "prefer_phone_on_open": cfg.prefer_phone_on_open,
         "active_profile": cfg.effective_active_profile(),
         "profile_count": profile_sets.len(),
         "apps": apps_list,
@@ -2352,7 +2406,6 @@ fn handle_settings_key(
     key: LogicalKey,
     view: &mut HomeView,
     ui: &mut SettingsUiState,
-    prefer_phone_on_open: &mut bool,
     active_locale: &mut &'static str,
     live_game_locale: Option<&str>,
     shared: &PhoneShared,
@@ -2619,14 +2672,8 @@ fn handle_settings_key(
                         }
                         false
                     }
-                    // 2: Prefer LarpPhone on raise
+                    // 2: Switch profile set
                     2 => {
-                        let next = !*prefer_phone_on_open;
-                        set_prefer_phone_on_open(shared, prefer_phone_on_open, next);
-                        false
-                    }
-                    // 3: Switch profile set
-                    3 => {
                         let cfg_snap = shared.snapshot_config();
                         let pdir = cfg_snap.resolve_profiles_dir(&shared.config_path);
                         let cur = cfg_snap.effective_active_profile();
@@ -2660,8 +2707,8 @@ fn handle_settings_key(
                         }
                         false
                     }
-                    // 4: Clear all unread badges
-                    4 => {
+                    // 3: Clear all unread badges
+                    3 => {
                         if key == LogicalKey::Confirm {
                             unread_badges.clear();
                             *resolved_cache = refresh_resolved_and_sync(
@@ -2932,6 +2979,13 @@ pub fn step_home_focus(focus: usize, n: usize, key: LogicalKey) -> usize {
     }
 }
 
+fn phone_clock_hhmm(game_minutes: Option<u32>, standalone: bool) -> String {
+    if let Some(minutes) = game_minutes.filter(|_| !standalone) {
+        return format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    }
+    current_clock_hhmm()
+}
+
 fn current_clock_hhmm() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2964,7 +3018,84 @@ fn current_clock_hhmm() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_clock_follows_pause_midnight_and_time_skips() {
+        for (minutes, expected) in [(1439, "23:59"), (1439, "23:59"), (0, "00:00"), (485, "08:05"), (62, "01:02")] {
+            assert_eq!(super::phone_clock_hhmm(Some(minutes), false), expected);
+        }
+        let before = super::current_clock_hhmm();
+        let offline = super::phone_clock_hhmm(None, false);
+        let standalone = super::phone_clock_hhmm(Some(0), true);
+        let after = super::current_clock_hhmm();
+        assert!([&before, &after].contains(&&offline));
+        assert!([&before, &after].contains(&&standalone));
+    }
+
     use super::*;
+
+    #[test]
+    fn desktop_back_stays_on_replacement_and_requires_a_fresh_press() {
+        let mut route = DesktopBack::default();
+        assert_eq!(route.update(false, true, false), 0);
+        assert_eq!(route.update(true, true, false), 0);
+        assert_eq!(route.update(true, false, false), FLAG_DESKTOP_BACK);
+        assert_eq!(route.update(true, true, false), FLAG_DESKTOP_BACK);
+        assert_eq!(route.update(false, true, false), 0);
+        assert_eq!(route.update(true, true, true), 0);
+        assert_eq!(route.update(true, false, false), FLAG_DESKTOP_BACK);
+        assert_eq!(route.update(true, true, true), FLAG_DESKTOP_BACK | FLAG_KBM_CANCEL);
+        assert_eq!(route.update(false, false, false), 0);
+    }
+
+    #[test]
+    fn last_ui_follows_displayed_phone_and_survives_close() {
+        let path = std::env::temp_dir().join(format!("larp-{}.last-ui", std::process::id()));
+        let mut last = read_last_ui(&path);
+        assert!(!last);
+        remember_ui(&path, &mut last, PhoneState::PhoneHome, false);
+        assert!(!read_last_ui(&path));
+        remember_ui(&path, &mut last, PhoneState::PhoneHome, true);
+        remember_ui(&path, &mut last, PhoneState::Closed, false);
+        assert!(read_last_ui(&path));
+        remember_ui(&path, &mut last, PhoneState::Native, false);
+        assert!(!read_last_ui(&path));
+        remember_ui(&path, &mut last, PhoneState::AppActive, true);
+        assert!(read_last_ui(&path));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn interrupted_app_input_releases_each_held_key_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = LiveApp {
+            conn_id: 1, tx, meta: EphemeralAppMeta::default(),
+            held_keys: [LogicalKey::Confirm].into_iter().collect(),
+        };
+        app.release_keys();
+        app.release_keys();
+        assert!(matches!(rx.try_recv(), Ok(PhoneToAppMessage::Input {
+            key: LogicalKey::Confirm, phase, repeat: false
+        }) if phase == "release"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn native_rt_loss_stops_input_before_app_suspend_and_recovers() {
+        use NativeVisibility::*;
+        let mut phone = NativePhone::default();
+        let start = Instant::now();
+        let mut tick = |seq, ms| phone.observe(seq, start + Duration::from_millis(ms));
+        assert_eq!(tick(Some(0), 0), Closed);
+        assert_eq!(tick(Some(1), 10), Open);
+        assert_eq!(tick(Some(0), 26), Missing);
+        assert_eq!(tick(Some(2), 42), Open);
+        assert_eq!(tick(Some(0), 58), Missing);
+        assert_eq!(tick(Some(0), 158), Closed);
+        assert_eq!(tick(Some(3), 180), Open);
+        assert_eq!(tick(Some(3), 361), Closed);
+        assert_eq!(tick(Some(3), 400), Closed);
+        assert_eq!(tick(None, 401), Closed);
+    }
 
     #[test]
     fn home_grid_navigation_uses_three_by_four_multipage() {

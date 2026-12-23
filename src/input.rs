@@ -72,9 +72,11 @@ pub enum InputMode {
 
 pub struct InputPoller {
     prev_mask: u32,
+    kbm_back: bool,
     repeat_due: HashMap<u32, Instant>,
     hold_down_since: Option<Instant>,
     hold_triggered: bool,
+    home_exit_pressed: bool,
     disable_hold_exit: bool,
     input_mode: InputDeviceMode,
     prev_wheel_up: Option<u32>,
@@ -87,9 +89,11 @@ impl InputPoller {
     pub fn new(always_allow_keyboard: bool, game_pid: Option<u32>) -> Self {
         Self {
             prev_mask: 0,
+            kbm_back: false,
             repeat_due: HashMap::new(),
             hold_down_since: None,
             hold_triggered: false,
+            home_exit_pressed: false,
             disable_hold_exit: false,
             input_mode: InputDeviceMode::Gamepad,
             prev_wheel_up: None,
@@ -97,6 +101,14 @@ impl InputPoller {
             always_allow_keyboard,
             game_pid,
         }
+    }
+
+    pub fn back_held(&self) -> bool {
+        self.prev_mask & BIT_BACK != 0
+    }
+
+    pub fn kbm_back_held(&self) -> bool {
+        self.kbm_back
     }
 
     pub fn input_mode(&self) -> InputDeviceMode {
@@ -135,6 +147,7 @@ impl InputPoller {
     }
 
     pub fn reset_hold(&mut self) {
+        self.home_exit_pressed = false;
         self.hold_down_since = None;
         self.hold_triggered = false;
         self.repeat_due.clear();
@@ -179,6 +192,7 @@ impl InputPoller {
 
         if mode == InputMode::Closed {
             self.prev_mask = 0;
+            self.kbm_back = false;
             self.reset_hold();
             if let Some(m) = InputDeviceMode::from_lpst_kind(lpst_input_kind) {
                 if m != self.input_mode {
@@ -190,6 +204,7 @@ impl InputPoller {
         }
 
         let (pad_mask, pad_analog, kbm_mask) = self.sample_hardware(mode);
+        self.kbm_back = kbm_mask & BIT_BACK != 0;
         let mut actions = Vec::new();
 
         let next_input_mode = if pad_mask != 0 || pad_analog {
@@ -247,7 +262,7 @@ impl InputPoller {
             }
             InputMode::HubHome | InputMode::AppActive => {
                 // System toggle key R3 / H:
-                // - In HubHome: rising edge immediately exits LarpPhone back to native phone.
+                // - In HubHome: release after a local press exits LarpPhone back to native phone.
                 // - In AppActive (ALL apps):
                 //     Hold R3 / H >= 550ms -> ForceExitApp back to LarpPhone home desktop;
                 //     Short press R3 / H (release < 550ms) -> ExitToNative.
@@ -267,15 +282,22 @@ impl InputPoller {
                         }
                     } else if !r3_now && r3_prev {
                         let was_triggered = self.hold_triggered;
-                        let had_down = self.hold_down_since.take().is_some();
+                        let down = self.hold_down_since.take();
                         self.hold_triggered = false;
-                        if had_down && !was_triggered {
+                        if let Some(since) = down.filter(|_| !was_triggered) {
                             self.reset_hold();
-                            actions.push(InputAction::ExitToNative);
+                            actions.push(if now.saturating_duration_since(since) >= HOLD_BACK_THRESHOLD {
+                                InputAction::ForceExitApp
+                            } else {
+                                InputAction::ExitToNative
+                            });
                             return actions;
                         }
                     }
                 } else if r3_now && !r3_prev {
+                    self.home_exit_pressed = true;
+                    return actions;
+                } else if !r3_now && r3_prev && self.home_exit_pressed {
                     self.reset_hold();
                     actions.push(InputAction::ExitToNative);
                     return actions;
@@ -495,9 +517,10 @@ mod tests {
         assert!(poller.process_mask(InputMode::HubHome, BIT_R3, t0 + Duration::from_millis(20)).is_empty());
         // Release R3
         assert!(poller.process_mask(InputMode::HubHome, 0, t0 + Duration::from_millis(80)).is_empty());
-        // Press R3 again in HubHome -> ExitToNative
+        // Exit on release so the toggle cannot leak while still held.
+        assert!(poller.process_mask(InputMode::HubHome, BIT_R3, t0 + Duration::from_millis(150)).is_empty());
         assert_eq!(
-            poller.process_mask(InputMode::HubHome, BIT_R3, t0 + Duration::from_millis(150)),
+            poller.process_mask(InputMode::HubHome, 0, t0 + Duration::from_millis(200)),
             vec![InputAction::ExitToNative]
         );
     }
@@ -558,6 +581,18 @@ mod tests {
                     from_wheel: false,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn release_crossing_the_hold_threshold_force_exits() {
+        let mut p = InputPoller::new(true, None);
+        let t = Instant::now();
+        p.process_mask(InputMode::AppActive, BIT_R3, t);
+        p.process_mask(InputMode::AppActive, BIT_R3, t + Duration::from_millis(545));
+        assert_eq!(
+            p.process_mask(InputMode::AppActive, 0, t + Duration::from_millis(555)),
+            vec![InputAction::ForceExitApp]
         );
     }
 

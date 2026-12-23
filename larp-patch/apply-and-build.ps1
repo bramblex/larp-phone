@@ -104,9 +104,9 @@ try {
 
     if ($Test) {
         Write-Host "[3/4] Running LarpPhone unit tests inside larp-gpu & larp-hle..."
-        cargo test -p larp-gpu --lib -- phone_stream
+        cargo test -p larp-gpu --lib -- phone_stream present_count_tests
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        cargo test -p larp-hle --lib -- phone_hijack enter_key_preempt
+        cargo test -p larp-hle --lib -- phone_clock phone_hijack
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 

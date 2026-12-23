@@ -1335,7 +1335,6 @@
       langAuto: (eff) => '自动 (' + (eff === 'zh-CN' ? '中文' : 'EN') + ')',
       langZh: '简体中文',
       langEn: 'English',
-      sysPreferPhone: '默认打开 LarpPhone',
       sysProfile: '场景配置集',
       sysClearBadges: '清空通知红点',
       pressClear: (a) => '按 ' + a + ' 清空',
@@ -1419,7 +1418,6 @@
       langAuto: (eff) => 'Auto (' + (eff === 'zh-CN' ? '中文' : 'EN') + ')',
       langZh: '简体中文',
       langEn: 'English',
-      sysPreferPhone: 'Default to LarpPhone',
       sysProfile: 'Profile Set',
       sysClearBadges: 'Clear Unread Badges',
       pressClear: (a) => 'Press ' + a + ' Clear',
@@ -1827,7 +1825,6 @@
       const rows = [
         [t.sysTheme, t.themes[s.theme] || t.themes.sunset],
         [t.sysLang, langValueLabel(s.locale_pref || st.locale_pref || 'auto', effLoc, t)],
-        [t.sysPreferPhone, chipHtml(Boolean(s.prefer_phone_on_open), t.on, t.off, t)],
         [t.sysProfile, String(s.active_profile || 'default')],
         [t.sysClearBadges, t.pressClear(g.aText)],
       ];

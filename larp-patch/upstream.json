@@ -1,22 +1,27 @@
 {
-    "repo_url":  "https://git.larpcity.xyz/larpcity/larp.git",
-    "ref":  "v1.4-rc.3",
-    "commit":  "5b93652c714aeb6d8fda39e1b26be3501d85e054",
-    "commit_short":  "5b93652c",
-    "commit_date":  "2026-12-22 03:22:49 +0000",
-    "describe":  "v1.4-rc.3",
-    "hook_files":  [
-                       "crates/larp-core/src/lib.rs",
-                       "crates/larp-gpu/src/lib.rs",
-                       "crates/larp-gpu/src/barriers.rs",
-                       "crates/larp-gpu/src/overlay.rs",
-                       "crates/larp-hle/src/modules/gameinput.rs",
-                       "crates/larp-hle/src/modules/gameinput/mouse.rs"
-                   ],
-    "added_files":  [
-                        {
-                            "src":  "phone_stream.rs",
-                            "dst":  "crates/larp-gpu/src/phone_stream.rs"
-                        }
-                    ]
+  "repo_url": "https://git.larpcity.xyz/larpcity/larp.git",
+  "ref": "v1.4-rc.3",
+  "commit": "5b93652c714aeb6d8fda39e1b26be3501d85e054",
+  "commit_short": "5b93652c",
+  "commit_date": "2026-12-22 03:22:49 +0000",
+  "describe": "v1.4-rc.3",
+  "hook_files": [
+    "crates/larp-core/src/lib.rs",
+    "crates/larp-gpu/src/lib.rs",
+    "crates/larp-gpu/src/barriers.rs",
+    "crates/larp-gpu/src/host.rs",
+    "crates/larp-gpu/src/queue.rs",
+    "crates/larp-gpu/src/dlssfg.rs",
+    "crates/larp-gpu/src/overlay.rs",
+    "crates/larp-hle/src/modules/gameinput.rs",
+    "crates/larp-hle/src/modules/gameinput/actions.rs",
+    "crates/larp-hle/src/modules/gameinput/mouse.rs",
+    "crates/larp-hle/src/weather.rs"
+  ],
+  "added_files": [
+    {
+      "src": "phone_stream.rs",
+      "dst": "crates/larp-gpu/src/phone_stream.rs"
+    }
+  ]
 }

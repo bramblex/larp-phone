@@ -18,7 +18,7 @@
 | VirtualHost 域名 | • 游戏内手机 OS UI：`http://os.larpphone.local/`<br>• 桌面管理配置窗：`http://manager.larpphone.local/`<br>• 已装 WebApp（静态 / 本地后端 / 混合）：`http://<app_id>.larpphone.local/` |
 | 前端 JS SDK | **`window.larpPhoneApp`**（内置预注入，走 Rust IPC ↔ 控制面 Named Pipe，100% 免疫站点 CSP） |
 | 环境变量 | `LARP_PHONE_CTRL_PIPE`（控制面双工 NDJSON Named Pipe：`\\.\pipe\LarpPhoneCtrl`）、`LARP_PHONE_FRAME_PIPE`（数据面单入口多实例 Named Pipe：`\\.\pipe\LarpPhoneFrame`）、`LARP_PHONE_APP_ID`、`LARP_PHONE_WIDTH`、`LARP_PHONE_HEIGHT`、`LARP_PHONE_APP_DIR`、`LARP_PHONE_DATA_DIR`、`WEBVIEW2_USER_DATA_FOLDER`、`LARP_PHONE_PROFILE_PATH`、`LARP_BACKEND_HOST`、`LARP_BACKEND_PORT`、`LARP_WEBAPP_ORIGIN`、`LARP_PHONE_MODE` |
-| 传输与底层协议（v1.0 双管道，零 WebSocket） | • **宿主 ↔ `larp.exe`**：`Local\LarpPhoneStreamFB`（`LPS1` 三槽无锁三缓冲）+ `Local\LarpPhoneStatus`（`LPST`），与 `larp-patch` 零改动对接<br>• **控制面（App ↔ 宿主）**：单入口多实例双工 Named Pipe **`\\.\pipe\LarpPhoneCtrl`**（NDJSON 逐行 JSON，零 `tungstenite`/TCP/固定端口冲突）<br>• **数据面（App ↔ 宿主）**：物理隔离的单向 Named Pipe **`\\.\pipe\LarpPhoneFrame`**（`LPH1` 握手 + `LPF1` 帧流）<br>• **UI HTTP**：内部 Axum 仅服务 `os.larpphone.local` 与 `manager.larpphone.local`，默认动态绑定 `127.0.0.1:0` 并通过 `larp-phone.runtime.json` 发现（离线时 `manager` 内嵌临时 HTTP 零残留） |
+| 传输与底层协议（v1.0 双管道，零 WebSocket） | • **宿主 ↔ `larp.exe`**：`Local\LarpPhoneStreamFB`（`LPS1` 三槽无锁三缓冲）+ `Local\LarpPhoneStatus`（`LPST`），与同版本 `larp-patch` 配套使用<br>• **控制面（App ↔ 宿主）**：单入口多实例双工 Named Pipe **`\\.\pipe\LarpPhoneCtrl`**（NDJSON 逐行 JSON，零 `tungstenite`/TCP/固定端口冲突）<br>• **数据面（App ↔ 宿主）**：物理隔离的单向 Named Pipe **`\\.\pipe\LarpPhoneFrame`**（`LPH1` 握手 + `LPF1` 帧流）<br>• **UI HTTP**：内部 Axum 仅服务 `os.larpphone.local` 与 `manager.larpphone.local`，默认动态绑定 `127.0.0.1:0` 并通过 `larp-phone.runtime.json` 发现（离线时 `manager` 内嵌临时 HTTP 零残留） |
 | AI Skill | `.agents/skills/larp-phone-app-adapter/`（含 `scripts/validate_lpa.py` 与 `scripts/mock_phone_verifier.py`） |
 
 ---
@@ -77,6 +77,31 @@ flowchart LR
   WV2 <--> SDK
   WV2 --> CAP
 ```
+
+### 核心原则 · 原生手机渲染决定输入归属
+
+**原生手机停止渲染的第一帧，游戏立即收回输入。** 只有游戏本身渲染了原生手机的渲染目标（Render Target，简称 RT），LarpPhone 才能替换画面并申请手机按键。应用存活、宿主心跳、WebView2 缓存帧、音乐、通知、管理窗口和上次使用记录都不能让手机自行获得输入。
+
+这里以游戏收起手机后停止渲染该 RT 为前提。当前通过纹理尺寸（默认 512×1024）、配置的格式及渲染目标转为可读布局的事件识别它。若游戏更新后仍在后台绘制该纹理，或其他纹理也匹配，应修正 RT 识别，不能延长输入拦截来掩盖误判。
+
+| 本次游戏原始帧 | 游戏端 | 手机宿主 |
+|---|---|---|
+| 未命中原生手机 RT | 立即撤销待确认的复制、输入权限和回执，向 `LPST.rt_hit_seq` 写 0 | 停止处理操作，释放已按下的 App 键，连续缺失 100 ms 后挂起前台 App |
+| 命中 RT，仅显示原生界面或尚无有效替换帧 | 保留游戏输入，发布非零 RT 序号 | 原生界面只监听切入操作，桌面或加载页等待呈现回执 |
+| 有效替换帧已复制，真实呈现成功且窗口在前台可见 | 允许拦截约定的手机键，写入回执 | 桌面、加载页或前台 App 响应输入 |
+| 复制失败、退出、呈现失败或窗口失焦 | 撤销授权，放行游戏输入 | 不接受新的手机操作 |
+| 生成的中间帧 | 不驱动手机开关，不消耗或续期输入授权 | 保持原始帧的判断 |
+
+**界面记忆** 首次举起显示原生手机。游戏确认呈现 LarpPhone 桌面或 App 后，下次举起进入 LarpPhone 桌面。用 R3、C 或鼠标中键切回原生手机后，下次举起显示原生手机。主页 B 只让游戏收起手机，收起动画期间保持替换画面，下次仍进入 LarpPhone。子页面返回主页时先等待返回键松开，防止一次按键连续退两层。收起、掉帧、管理窗保存配置和独立调试均不改变记录。记录单独存放在配置目录的 `larp-phone.last-ui`，不提供默认启动开关，也不控制宿主进程是否运行。
+
+**实现与时序**
+
+1. `larp-gpu/barriers.rs` 调用 `phone_stream.rs` 记录本帧命中和复制结果。`queue.rs` 在游戏原始帧提交时消费一次记录，即使整帧没有目标纹理也会执行。每帧重新判断，上一帧的命中不能沿用。
+2. `host.rs` 和 `dlssfg.rs` 区分真实呈现和插帧。只有真实呈现成功才能确认待处理的替换帧。`LPS1.FLAG_HIJACK_INPUT` 只是请求。游戏将确认的宿主心跳时间写入 `LPS1 +56..64`，0 表示无授权。`LPST +8..16` 是原生 RT 序号，两个字段用途不同。
+3. `phone.rs` 将输入和 App 生命周期分开。短暂漏帧只保留 App 上下文，不能继续吞键。正常收起时，后台音乐和歌词仍可运行。切入前不预吞 R3、C 或鼠标中键，桌面切回原生手机在松键时触发。主页通过 `LPS1.FLAG_DESKTOP_BACK` 放行手柄 B，键鼠返回通过 `FLAG_KBM_CANCEL` 在游戏手机上下文中触发取消操作。
+4. 游戏输入授权和宿主输入回执的超时均为 300 ms。游戏从确认呈现时计时，宿主按回执中的心跳时间计时。原生手机 RT 消失时，游戏在该帧立即放行并清空回执，无需等待超时。RT 序号停滞 180 ms 后，宿主仍会关闭手机。`--always-open` 仅供脱离游戏验证宿主，不能赋予游戏端按键拦截权限。
+
+**回归验收** 应覆盖保持有效心跳和旧画面时停止原生 RT、迟到的呈现、恢复渲染、首帧失败、长按中收起、窗口切换以及开启和关闭帧生成。实机检查应包含正常步行和驾驶，确保不会误吞按键或在后台操作 App。
 
 ### 五项核心设计约束
 

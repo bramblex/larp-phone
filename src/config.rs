@@ -270,8 +270,6 @@ pub struct PhoneConfig {
     pub theme: String,
     #[serde(default = "default_locale")]
     pub locale: String,
-    #[serde(default, alias = "prefer_hub_on_open")]
-    pub prefer_phone_on_open: bool,
     #[serde(default = "default_active_profile")]
     pub active_profile: String,
     #[serde(default)]
@@ -290,7 +288,6 @@ impl Default for PhoneConfig {
             overlay: OverlayConfig::default(),
             theme: default_theme(),
             locale: default_locale(),
-            prefer_phone_on_open: false,
             active_profile: default_active_profile(),
             apps_dir: String::new(),
             profiles_dir: String::new(),
