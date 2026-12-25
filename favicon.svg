@@ -1,21 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Vice Phone">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ffb84d"/>
-      <stop offset="52%" stop-color="#ff2e93"/>
-      <stop offset="100%" stop-color="#00e5ff"/>
+    <linearGradient id="vp-night" x2="0" y2="1">
+      <stop stop-color="#210c35"/>
+      <stop offset="1" stop-color="#10071e"/>
     </linearGradient>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1d0b36"/>
-      <stop offset="100%" stop-color="#090612"/>
+    <linearGradient id="vp-sunset" x2="0" y2="1">
+      <stop stop-color="#ffbd38"/>
+      <stop offset=".48" stop-color="#ff6151"/>
+      <stop offset="1" stop-color="#ff168b"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
-  <rect x="17" y="9" width="30" height="46" rx="7" fill="none" stroke="url(#g)" stroke-width="3.5"/>
-  <rect x="27" y="13.5" width="10" height="2.5" rx="1.25" fill="#ffb84d"/>
-  <circle cx="32" cy="48.5" r="2.2" fill="#00e5ff"/>
-  <rect x="22" y="21" width="8" height="8" rx="2" fill="#ff2e93"/>
-  <rect x="34" y="21" width="8" height="8" rx="2" fill="#ffb84d"/>
-  <rect x="22" y="33" width="8" height="8" rx="2" fill="#00e5ff"/>
-  <rect x="34" y="33" width="8" height="8" rx="2" fill="#00f5a0"/>
+  <rect width="128" height="128" rx="30" fill="url(#vp-night)"/>
+  <path fill="url(#vp-sunset)" fill-rule="evenodd" d="M16 28H29Q32 28 33 31L44 61L58 32Q60 28 64 28H94C125 28 122 72 91 72H70L64 88H33L12 35Q10 28 16 28ZM76 43L69 58H91C101 58 103 43 94 43Z"/>
+  <rect x="40" y="96" width="48" height="12" rx="6" fill="#22e6f2"/>
 </svg>

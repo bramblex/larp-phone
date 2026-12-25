@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Vice Phone">
+  <defs>
+    <linearGradient id="vp-night" x2="0" y2="1">
+      <stop stop-color="#34134e"/>
+      <stop offset="1" stop-color="#10071e"/>
+    </linearGradient>
+    <linearGradient id="vp-sunset" x2="0" y2="1">
+      <stop stop-color="#ffbd38"/>
+      <stop offset=".48" stop-color="#ff6151"/>
+      <stop offset="1" stop-color="#ff168b"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#vp-night)"/>
+  <path fill="url(#vp-sunset)" fill-rule="evenodd" d="M17 29H29Q32 29 33 32L44 63L59 32Q60.5 29 64 29H94C124 29 122 72 91 72H71L65.5 86Q64.5 89 61 89H35Q31.5 89 30 85L11.5 37Q9 29 17 29ZM76 45L70.5 58H92C101 58 102.5 45 94 45Z"/>
+  <rect x="37" y="100" width="54" height="8" rx="4" fill="#22e6f2"/>
+</svg>
