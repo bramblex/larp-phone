@@ -3,27 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LarpPhone — GTA VI (larp) 游戏内统一 WebView2 智能手机系统与 .lpa 应用生态</title>
+  <title>Vice Phone — GTA VI (VODKA / LarpCity) 游戏内统一 WebView2 智能手机系统与 .lpa 应用生态</title>
   <meta name="description" content="把真手机塞进 GTA VI 莱奥尼达：在游戏手机屏幕里直接刷短剧、玩 GBA 宝可梦、逛 X / TikTok、看 B 站直播、听本地歌单并在游戏顶部悬浮原生歌词与通知胶囊。">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="LarpPhone — In-Game Smartphone OS for GTA VI (larp)">
+  <meta property="og:title" content="Vice Phone — In-Game Smartphone OS for GTA VI (VODKA / LarpCity)">
   <meta property="og:description" content="Play GBA Pokémon, watch vertical dramas, browse X/TikTok & enjoy native HDR/FG lyrics overlays right inside GTA VI's in-game smartphone.">
-  <meta property="og:image" content="https://bramblex.github.io/larp-phone/assets/images/og-cover.jpg">
-  <meta property="og:url" content="https://bramblex.github.io/larp-phone/">
+  <meta property="og:image" content="https://bramblex.github.io/vice-phone/assets/images/og-cover.jpg">
+  <meta property="og:url" content="https://bramblex.github.io/vice-phone/">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=alpha4">
 </head>
 <body>
   <!-- ================= NAVBAR ================= -->
   <header class="navbar">
     <div class="container nav-inner">
       <a class="brand" href="#top">
-        <img class="brand-mark" src="favicon.svg" alt="LarpPhone">
-        <span class="brand-name">LARPPHONE</span>
+        <img class="brand-mark" src="favicon.svg" alt="Vice Phone">
+        <span class="brand-name">VICE PHONE</span>
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Main navigation">
@@ -41,7 +41,7 @@
           <button type="button" class="lang-btn active" data-lang="zh">中文</button>
           <button type="button" class="lang-btn" data-lang="en">EN</button>
         </div>
-        <a class="btn btn-primary btn-sm nav-dl-btn" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="nav.download">下载整合包</a>
+        <a class="btn btn-primary btn-sm nav-dl-btn" href="https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.zip" data-i18n="nav.download">VODKA Alpha 4</a>
         <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Menu">☰</button>
       </div>
     </div>
@@ -53,21 +53,21 @@
       <div class="container">
         <div class="hero-grid">
           <div>
-            <a class="release-pill" href="https://github.com/bramblex/larp-phone/releases" target="_blank" rel="noopener">
+            <a class="release-pill" href="https://github.com/bramblex/vice-phone/releases/tag/vodka-v0.9.1-v1.0.0-alpha.4" target="_blank" rel="noopener">
               <span class="dot"></span>
-              <span id="release-pill-text" data-i18n="hero.badge">最新整合包 · larp-v1.4-rc.3-v1.0.0-alpha.2</span>
+              <span id="release-pill-text" data-i18n="hero.badge">vodka-v0.9.1-v1.0.0-alpha.4</span>
             </a>
             <h1 class="hero-title">
               <span data-i18n="hero.titlePre">把一台真智能手机</span><br>
-              <span class="grad-text" data-i18n="hero.titleHighlight">塞进 GTA VI 游戏手里</span>
+              <span class="grad-text" data-i18n="hero.titleHighlight">装进 GTA VI</span>
             </h1>
             <p class="hero-desc" data-i18n="hero.desc">
-              面向 GTA VI (larp) 的单二进制 WebView2 手机系统与 .lpa 应用生态。坐车副驾打 GBA 宝可梦、停车刷短剧、看直播、逛 X/TikTok、听本地音乐并在游戏顶部渲染原生 HDR/帧生成歌词胶囊——全程无需切屏，手柄与键鼠无缝操控。
+              面向 GTA VI (VODKA / LarpCity) 的单二进制 WebView2 手机系统与 .lpa 应用生态。坐车副驾打 GBA 宝可梦、停车刷短剧、看直播、逛 X/TikTok、听本地音乐并在游戏顶部渲染原生 HDR/帧生成歌词胶囊——全程无需切屏，手柄与键鼠无缝操控。
             </p>
             <div class="hero-cta">
-              <a class="btn btn-primary" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="hero.ctaDownload">⬇ 下载绿色整合包</a>
+              <a class="btn btn-primary" href="https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.zip" data-i18n="hero.ctaDownload">⬇ VODKA Alpha 4</a>
               <a class="btn btn-secondary" href="#tutorial" data-i18n="hero.ctaTutorial">📖 3 分钟图文教程</a>
-              <a class="btn btn-ghost" href="https://github.com/bramblex/larp-phone" target="_blank" rel="noopener" data-i18n="hero.ctaGithub">GitHub 仓库</a>
+              <a class="btn btn-ghost" href="https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.zip">⬇ LarpCity Alpha 3</a>
             </div>
             <div class="hero-meta">
               <span data-i18n="hero.meta1">✓ 解压即用 · 零黑框启动器</span>
@@ -83,15 +83,15 @@
               </video>
               <div class="cinema-badge">
                 <span class="rec-dot"></span>
-                <span data-i18n="hero.liveBadge">GTA VI (larp) 实机录制 · 零剪辑画中画特效</span>
+                <span data-i18n="hero.liveBadge">GTA VI (LarpCity) 实机录制 · 零剪辑画中画特效</span>
               </div>
               <div class="cinema-controls">
                 <button type="button" class="cinema-btn" id="hero-play-toggle" data-i18n="hero.btnPause">⏸ 暂停</button>
                 <a class="cinema-btn" href="#showcase" data-i18n="hero.btnTheater">🎬 查看带声实机演示</a>
               </div>
             </div>
-            <div class="floating-phone-badge" data-zoomable title="LarpPhone OS">
-              <img src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone OS Leonida Sunset">
+            <div class="floating-phone-badge" data-zoomable title="Vice Phone OS">
+              <img src="assets/images/ui-phone-home-sunset.webp" alt="Vice Phone OS Leonida Sunset">
             </div>
           </div>
         </div>
@@ -127,7 +127,7 @@
         <div class="sec-header">
           <div class="sec-eyebrow" data-i18n="theater.eyebrow">LIVE IN-GAME FOOTAGE</div>
           <h2 class="sec-title" data-i18n="theater.title">眼见为实：实机视频与游戏截图</h2>
-          <p class="sec-sub" data-i18n="theater.sub">全部画面均直接录制自 GTA VI (larp) 实机运行环境。手机屏幕内容实时渲染进游戏 3D 手机材质，随角色手部动作与光影自然移动。</p>
+          <p class="sec-sub" data-i18n="theater.sub">全部画面均直接录制自 GTA VI (LarpCity) 实机运行环境。手机屏幕内容实时渲染进游戏 3D 手机材质，随角色手部动作与光影自然移动。</p>
         </div>
 
         <div class="theater-wrap">
@@ -174,7 +174,7 @@
                 <div class="clip-play-icon">▶</div>
               </div>
               <div class="clip-meta">
-                <h4 data-i18n="theater.c3Title">任务掩体间隙 · 随时切出 LarpPhone 桌面换应用</h4>
+                <h4 data-i18n="theater.c3Title">任务掩体间隙 · 随时切出 Vice Phone 桌面换应用</h4>
                 <p data-i18n="theater.c3Desc">天台与保龄球馆激战掩体后随手掏手机，长按退出键回桌面自由切换应用。</p>
                 <span class="clip-tag" data-i18n="theater.c3Tag">即时切换</span>
               </div>
@@ -209,7 +209,7 @@
         <div class="sec-header">
           <div class="sec-eyebrow" data-i18n="ui.eyebrow">UNIFIED LEONIDA DESIGN</div>
           <h2 class="sec-title" data-i18n="ui.title">三端视觉统一：手机 OS · 启动器 · 桌面管理窗</h2>
-          <p class="sec-sub" data-i18n="ui.sub">告别简陋命令行黑框。最新版 v1.0.0-alpha.2 采用统一的 GTA VI / Leonida 霓虹日落视觉语言，所有界面均由内置系统 WebView2 渲染。</p>
+          <p class="sec-sub" data-i18n="ui.sub">告别简陋命令行黑框。最新版 v1.0.0-alpha.4 采用统一的 GTA VI / Leonida 霓虹日落视觉语言，所有界面均由内置系统 WebView2 渲染。</p>
         </div>
 
         <div class="showcase-grid">
@@ -220,7 +220,7 @@
               <button type="button" class="pill-tab" data-phone-screen="settings" data-i18n="ui.tabSettings">3 Tab 系统设置</button>
             </div>
             <div class="phone-bezel" data-zoomable>
-              <img id="phone-preview-img" src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone OS Preview">
+              <img id="phone-preview-img" src="assets/images/ui-phone-home-sunset.webp" alt="Vice Phone OS Preview">
             </div>
             <div class="theme-swatches" id="phone-theme-swatches">
               <button type="button" class="swatch-btn active" data-phone-theme="sunset">
@@ -278,7 +278,7 @@
       <div class="container">
         <div class="sec-header center">
           <div class="sec-eyebrow" data-i18n="features.eyebrow">CORE ARCHITECTURE</div>
-          <h2 class="sec-title" data-i18n="features.title">为什么 LarpPhone 如此轻快且稳定？</h2>
+          <h2 class="sec-title" data-i18n="features.title">为什么 Vice Phone 如此轻快且稳定？</h2>
           <p class="sec-sub" data-i18n="features.sub">从零为游戏内嵌场景设计的单二进制架构，拒绝外置浏览器弹窗与高内存 Electron 臃肿依赖。</p>
         </div>
 
@@ -339,14 +339,15 @@
                 <li data-i18n="tutorial.s1B3"></li>
               </ul>
               <div class="tut-note" data-i18n="tutorial.s1Note"></div>
+              <p class="checksums"><a href="https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.sha256.txt">VODKA Alpha 4 · SHA-256</a> &nbsp; <a href="https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.sha256.txt">LarpCity Alpha 3 · SHA-256</a></p>
             </div>
             <div class="tut-visual" style="padding:20px;cursor:default">
               <div class="code-panel" style="margin-bottom:14px">
-                <div class="code-head"><span>larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2/</span></div>
+                <div class="code-head"><span>vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4/</span></div>
                 <pre>├── Launcher.exe               # Leonida WebView2 Launcher (Double-click!)
 ├── larp-phone-manager.cmd     # Built-in Manager shortcut
 ├── bin/
-│   ├── larp.exe               # Official larp + larp-patch
+│   ├── vodka.exe              # VODKA + vodka-patch
 │   ├── larp-phone.exe         # Single-binary Phone OS &amp; WebApp Host
 │   └── SDL3.dll / D3D12 / dlss / fsr / shader-replace
 └── larp-phone/                # Portable user data (preserved on upgrade!)
@@ -354,7 +355,7 @@
     ├── apps/                  # Installed .lpa apps &amp; self-contained data/
     └── profiles/</pre>
               </div>
-              <a class="btn btn-primary" style="width:100%" data-latest-zip href="https://github.com/bramblex/larp-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.2/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.2.zip" data-i18n="hero.ctaDownload">⬇ 下载绿色整合包</a>
+              <a class="btn btn-primary" style="width:100%" href="https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.zip" data-i18n="hero.ctaDownload">⬇ VODKA Alpha 4</a>
             </div>
           </div>
 
@@ -398,7 +399,7 @@
           <div class="tut-step">
             <div class="tut-text">
               <div class="step-num" data-i18n="tutorial.s4Badge">STEP 04 · 游戏内畅玩</div>
-              <h3 data-i18n="tutorial.s4Title">游戏内掏出手机，一键切入 LarpPhone</h3>
+              <h3 data-i18n="tutorial.s4Title">游戏内掏出手机，一键切入 Vice Phone</h3>
               <p data-i18n="tutorial.s4Desc"></p>
               <ul class="tut-bullets">
                 <li data-i18n="tutorial.s4B1"></li>
@@ -409,7 +410,7 @@
             </div>
             <div class="tut-visual tut-visual-duo">
               <img src="assets/images/game-car-drama.webp" alt="In-game phone usage" data-zoomable loading="lazy">
-              <img src="assets/images/ui-phone-home-sunset.webp" alt="LarpPhone Desktop" data-zoomable loading="lazy">
+              <img src="assets/images/ui-phone-home-sunset.webp" alt="Vice Phone Desktop" data-zoomable loading="lazy">
             </div>
           </div>
         </div>
@@ -502,7 +503,7 @@
             <h2 class="sec-title" data-i18n="apps.title">官方应用商店：开箱即用的 .lpa 应用生态</h2>
             <p class="sec-sub" data-i18n="apps.sub"></p>
           </div>
-          <a class="btn btn-secondary" href="https://github.com/bramblex/larp-phone-apps" target="_blank" rel="noopener" data-i18n="apps.openCatalog">浏览完整应用商店仓库 ↗</a>
+          <a class="btn btn-secondary" href="https://github.com/bramblex/vice-phone-apps" target="_blank" rel="noopener" data-i18n="apps.openCatalog">浏览完整应用商店仓库 ↗</a>
         </div>
 
         <div class="apps-grid">
@@ -514,13 +515,13 @@
                   <h3 data-i18n="apps.a1Name">红果短剧</h3>
                   <span class="badge-rt webapp">WebApp</span>
                 </div>
-                <div class="app-meta-line" data-i18n="apps.a1Sub">竖屏追剧 · v0.2.0</div>
+                <div class="app-meta-line" data-i18n="apps.a1Sub">竖屏追剧 · v0.2.1</div>
               </div>
             </div>
             <p class="app-desc" data-i18n="apps.a1Desc"></p>
             <div class="app-footer">
               <span class="app-size">9.27 MB</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/hongguo.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/hongguo.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
 
@@ -538,7 +539,7 @@
             <p class="app-desc" data-i18n="apps.a2Desc"></p>
             <div class="app-footer">
               <span class="app-size">5.33 MB</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/hghub.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/hghub.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
 
@@ -556,7 +557,7 @@
             <p class="app-desc" data-i18n="apps.a3Desc"></p>
             <div class="app-footer">
               <span class="app-size">426.3 KB</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/gba-emu.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/gba-emu.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
 
@@ -574,7 +575,7 @@
             <p class="app-desc" data-i18n="apps.a4Desc"></p>
             <div class="app-footer">
               <span class="app-size">4.9 KB · 0 .exe</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/x-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/x-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
 
@@ -592,7 +593,7 @@
             <p class="app-desc" data-i18n="apps.a5Desc"></p>
             <div class="app-footer">
               <span class="app-size">4.8 KB · 0 .exe</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/tiktok-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/tiktok-phone.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
 
@@ -610,10 +611,11 @@
             <p class="app-desc" data-i18n="apps.a6Desc"></p>
             <div class="app-footer">
               <span class="app-size">38.2 KB · 0 .exe</span>
-              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/larp-phone-apps/releases/download/v1.0.0-alpha.1/bili-live.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/bili-live.lpa" data-i18n="apps.dlBtn">下载 .lpa</a>
             </div>
           </article>
         </div>
+        <p class="checksums"><a href="https://github.com/bramblex/vice-phone-apps/releases/download/v1.0.0-alpha.2/douyin-phone.lpa">↓ 抖音 / Douyin · v0.1.0 · .lpa</a></p>
       </div>
     </section>
 
@@ -638,12 +640,12 @@
             <code>LarpPhoneCtrl + Frame</code>
           </div>
           <div class="arch-node">
-            <h4 data-i18n="dev.n3Title">3. LarpPhone 宿主</h4>
+            <h4 data-i18n="dev.n3Title">3. Vice Phone 宿主</h4>
             <p data-i18n="dev.n3Desc"></p>
             <code>larp-phone.exe</code>
           </div>
           <div class="arch-node">
-            <h4 data-i18n="dev.n4Title">4. larp.exe 原生管线</h4>
+            <h4 data-i18n="dev.n4Title">4. VODKA / LarpCity 原生管线</h4>
             <p data-i18n="dev.n4Desc"></p>
             <code>StreamFB + LPHD Overlay</code>
           </div>
@@ -669,7 +671,7 @@
             <h3 style="font-size:18px;margin-bottom:6px" data-i18n="dev.skillTitle">🤖 内置 AI Agent Skill + 零游戏实机验证工具</h3>
             <p style="font-size:14px;color:var(--text-soft)" data-i18n="dev.skillDesc"></p>
           </div>
-          <a class="btn btn-primary" href="https://github.com/bramblex/larp-phone/tree/main/.agents/skills/larp-phone-app-adapter" target="_blank" rel="noopener" data-i18n="dev.skillBtn">查看架构文档与 Skill ↗</a>
+          <a class="btn btn-primary" href="https://github.com/bramblex/vice-phone/tree/main/.agents/skills/larp-phone-app-adapter" target="_blank" rel="noopener" data-i18n="dev.skillBtn">查看架构文档与 Skill ↗</a>
         </div>
       </div>
     </section>
@@ -718,16 +720,17 @@
       <div class="footer-inner">
         <div>
           <a class="brand" href="#top">
-            <img class="brand-mark" src="favicon.svg" alt="LarpPhone">
-            <span class="brand-name">LARPPHONE</span>
+            <img class="brand-mark" src="favicon.svg" alt="Vice Phone">
+            <span class="brand-name">VICE PHONE</span>
           </a>
           <p style="font-size:13px;color:var(--muted);margin-top:6px" data-i18n="footer.tagline"></p>
         </div>
         <div class="footer-links">
-          <a href="https://github.com/bramblex/larp-phone" target="_blank" rel="noopener" data-i18n="footer.repo">宿主仓库</a>
-          <a href="https://github.com/bramblex/larp-phone-apps" target="_blank" rel="noopener" data-i18n="footer.store">应用商店</a>
-          <a href="https://github.com/bramblex/larp-phone/releases" target="_blank" rel="noopener" data-i18n="footer.releases">版本下载</a>
-          <a href="https://github.com/bramblex/larp-phone/blob/main/docs/larp-phone-app-architecture.md" target="_blank" rel="noopener" data-i18n="footer.arch">架构规范</a>
+          <a href="https://github.com/bramblex/vice-phone" target="_blank" rel="noopener" data-i18n="footer.repo">宿主仓库</a>
+          <a href="https://github.com/bramblex/vice-phone-apps" target="_blank" rel="noopener" data-i18n="footer.store">应用商店</a>
+          <a href="https://github.com/bramblex/vice-phone/releases" target="_blank" rel="noopener" data-i18n="footer.releases">版本下载</a>
+          <a href="https://github.com/bramblex/vice-phone/blob/main/docs/larp-phone-app-architecture.md" target="_blank" rel="noopener" data-i18n="footer.arch">架构规范</a>
+          <a href="https://vodka.build" target="_blank" rel="noopener">VODKA</a>
           <a href="https://larpcity.xyz" target="_blank" rel="noopener" data-i18n="footer.upstream">上游 larpcity.xyz</a>
         </div>
         <div class="footer-copy" data-i18n="footer.copy"></div>
@@ -742,7 +745,7 @@
     <div class="lightbox-caption" id="lightbox-caption"></div>
   </div>
 
-  <script src="i18n.js"></script>
-  <script src="app.js"></script>
+  <script src="i18n.js?v=alpha4"></script>
+  <script src="app.js?v=alpha4"></script>
 </body>
 </html>

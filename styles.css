@@ -108,6 +108,7 @@ button {
 }
 
 .brand-name {
+  white-space: nowrap;
   font-family: var(--font-display);
   font-size: 21px;
   font-weight: 700;
@@ -952,6 +953,16 @@ button {
   font-weight: 900;
 }
 
+.checksums {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 16px;
+  color: var(--gold);
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 .tut-note {
   padding: 11px 14px;
   border-radius: 10px;

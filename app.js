@@ -262,30 +262,6 @@ python .agents/skills/larp-phone-app-adapter/scripts/mock_phone_verifier.py \\
     document.body.style.overflow = "";
   }
 
-  async function hydrateLatestRelease() {
-    try {
-      const res = await fetch("https://api.github.com/repos/bramblex/larp-phone/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!data || !data.tag_name) return;
-      const zip = (data.assets || []).find((a) => a.name && a.name.endsWith(".zip"));
-      const pill = document.getElementById("release-pill-text");
-      if (pill) {
-        pill.textContent =
-          (currentLang === "zh" ? "最新整合包 · " : "Latest Bundle · ") + data.tag_name;
-      }
-      if (zip && zip.browser_download_url) {
-        document.querySelectorAll("[data-latest-zip]").forEach((a) => {
-          a.setAttribute("href", zip.browser_download_url);
-        });
-      }
-    } catch (_) {
-      // Fallback links to latest release tag stay active
-    }
-  }
-
   document.addEventListener("DOMContentLoaded", () => {
     // Language switcher
     document.querySelectorAll(".lang-btn").forEach((btn) => {
@@ -384,6 +360,6 @@ python .agents/skills/larp-phone-app-adapter/scripts/mock_phone_verifier.py \\
     updatePhonePreview();
     setControlsMode("both");
     selectDevTrack("track1");
-    hydrateLatestRelease();
+
   });
 })();
