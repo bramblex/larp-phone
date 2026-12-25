@@ -595,6 +595,8 @@
     margin-bottom: 12px;
     flex-shrink: 0;
   }
+  .settings-brand { display: flex; align-items: center; gap: 10px; }
+  .settings-brand > svg { width: 32px; height: 32px; }
   .radio-logo {
     font-family: var(--font-display);
     font-size: 28px;
@@ -1208,7 +1210,10 @@
 <!-- SCREEN 3: SYSTEM SETTINGS (Vice Phone — 3 TABS) -->
 <div id="screen-settings" class="screen">
   <div class="radio-top">
-    <div class="radio-logo" id="s-title">SETTINGS</div>
+    <div class="settings-brand">
+      <!--VP_LOGO-->
+      <div class="radio-logo" id="s-title">SETTINGS</div>
+    </div>
     <div class="st-right"><span id="s-clock">12:00</span></div>
   </div>
 

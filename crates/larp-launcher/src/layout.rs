@@ -62,7 +62,6 @@ pub struct RuntimeLayout {
     pub phone_data_dir: PathBuf,
     pub phone_config_path: PathBuf,
     pub phone_example_config: PathBuf,
-    pub icon_path: PathBuf,
     pub mode_label: &'static str,
 }
 
@@ -175,7 +174,6 @@ impl RuntimeLayout {
             if !found.is_empty() {
                 let phone_exe = base.join("bin").join("larp-phone.exe");
                 let phone_data_dir = base.join("larp-phone");
-                let icon = base.join("bin").join("gta6.ico");
                 return Self {
                     self_exe: self_exe.clone(),
                     self_dir: base.clone(),
@@ -184,7 +182,6 @@ impl RuntimeLayout {
                     phone_config_path: phone_data_dir.join("larp-phone.json"),
                     phone_example_config: phone_data_dir.join("larp-phone.example.json"),
                     phone_data_dir,
-                    icon_path: if icon.is_file() { icon } else { self_exe },
                     mode_label: "portable",
                 };
             }
@@ -225,11 +222,6 @@ impl RuntimeLayout {
                 } else {
                     phone_exe_target
                 };
-                let icon = found
-                    .iter()
-                    .map(|b| b.dir.join("bin").join("gta6.ico"))
-                    .find(|p| p.is_file())
-                    .unwrap_or_else(|| self_exe.clone());
                 return Self {
                     self_exe: self_exe.clone(),
                     self_dir: base.clone(),
@@ -238,7 +230,6 @@ impl RuntimeLayout {
                     phone_config_path: phone_data_dir.join("larp-phone.json"),
                     phone_example_config: phone_data_dir.join("larp-phone.example.json"),
                     phone_data_dir,
-                    icon_path: icon,
                     mode_label: "workspace",
                 };
             }
@@ -256,7 +247,6 @@ impl RuntimeLayout {
             phone_config_path: phone_data_dir.join("larp-phone.json"),
             phone_example_config: phone_data_dir.join("larp-phone.example.json"),
             phone_data_dir,
-            icon_path: self_exe.clone(),
             self_exe,
             self_dir,
             mode_label: "portable",

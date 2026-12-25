@@ -89,7 +89,7 @@ pub fn apply_dark_window_frame(hwnd_raw: isize) {
     }
 }
 
-/// Applies the embedded resource icon (#1, gta6.ico) to the window title bar and taskbar button.
+/// Applies the embedded Vice Phone icon to the window title bar and taskbar button.
 pub fn apply_embedded_window_icon(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{
         ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SendMessageW,
@@ -245,7 +245,6 @@ pub fn check_desktop_shortcut(target_exe: &Path) -> ShortcutStatus {
 pub fn create_desktop_shortcut(
     target_exe: &Path,
     work_dir: &Path,
-    icon_path: &Path,
     description: &str,
     is_zh: bool,
 ) -> Result<PathBuf, String> {
@@ -271,8 +270,7 @@ pub fn create_desktop_shortcut(
         let desc_h = HSTRING::from(description);
         let _ = link.SetDescription(&desc_h);
 
-        let icon_w = to_wide_null(icon_path.as_os_str());
-        let _ = link.SetIconLocation(PCWSTR(icon_w.as_ptr()), 0);
+        let _ = link.SetIconLocation(PCWSTR(target_w.as_ptr()), 0);
 
         let pf: IPersistFile = link.cast().map_err(|e| {
             if is_zh { format!("获取 IPersistFile 失败: {e}") } else { format!("Failed to query IPersistFile: {e}") }

@@ -23,7 +23,7 @@ use crate::win_shell::{
     pick_folder_dialog,
 };
 
-const LAUNCHER_HTML: &str = include_str!("launcher_ui.html");
+const LAUNCHER_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/launcher_ui.html"));
 
 #[derive(Debug)]
 enum AppEvent {
@@ -264,7 +264,6 @@ fn main() {
                         match create_desktop_shortcut(
                             &layout.self_exe,
                             &layout.self_dir,
-                            &layout.icon_path,
                             &desc,
                             is_zh,
                         ) {

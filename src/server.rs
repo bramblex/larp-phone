@@ -16,8 +16,8 @@ use crate::apps::{
 use crate::config::PhoneConfig;
 use crate::phone::{PhoneCommand, PhoneShared};
 
-const OS_UI_HTML: &str = include_str!("os_ui.html");
-const MANAGER_UI_HTML: &str = include_str!("manager_ui.html");
+const OS_UI_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/os_ui.html"));
+const MANAGER_UI_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/manager_ui.html"));
 const MAX_LPA_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 
 pub fn build_router(shared: Arc<PhoneShared>) -> Router {

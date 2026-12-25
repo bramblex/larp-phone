@@ -20,7 +20,7 @@ use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::run_return::EventLoopExtRunReturn;
-use tao::platform::windows::WindowExtWindows;
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
@@ -660,6 +660,8 @@ pub fn run_manager_window(target_port: u16, webview_data_dir: PathBuf, locale: &
     };
     let window = WindowBuilder::new()
         .with_title(title)
+        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+        .with_taskbar_icon(tao::window::Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
         .with_inner_size(LogicalSize::new(1120.0, 780.0))
         .with_resizable(true)
         .with_decorations(true)

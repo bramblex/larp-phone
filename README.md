@@ -1,3 +1,5 @@
+<img src="brand/logo.png" width="96" height="96" alt="Vice Phone">
+
 # Vice Phone
 
 [English](#english) · [简体中文](#简体中文)

@@ -41,6 +41,8 @@
     justify-content: space-between;
     gap: 12px;
   }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand > svg { width: 46px; height: 46px; flex: none; }
   .brand-title {
     font-family: var(--font-display);
     font-size: 23px;
@@ -369,9 +371,12 @@
 <body>
 <div class="shell">
   <header class="hero">
-    <div>
-      <div class="brand-title">GRAND THEFT AUTO VI</div>
-      <div class="brand-sub" id="brand-sub">Vice Phone 启动器 · Leonida 原生 WebView2</div>
+    <div class="brand">
+      <!--VP_LOGO-->
+      <div>
+        <div class="brand-title">GRAND THEFT AUTO VI</div>
+        <div class="brand-sub" id="brand-sub">Vice Phone 启动器</div>
+      </div>
     </div>
     <div class="hero-right">
       <select class="lang-select" id="lang-select" title="Language">
@@ -471,7 +476,7 @@
 
   const I18N = {
     'zh-CN': {
-      brandSub: (backendName) => `${backendName} · Vice Phone 启动器 · Leonida 原生 WebView2`,
+      brandSub: (backendName) => `${backendName} · Vice Phone 启动器`,
       backendLabel: '运行引擎后端',
       optLangAuto: '自动',
       countdownHint: '点击窗口任意位置取消倒计时',
@@ -501,7 +506,7 @@
       scCreate: '🖥️ 一键创建桌面图标',
     },
     'en-US': {
-      brandSub: (backendName) => `${backendName} · Vice Phone Launcher · Leonida Native WebView2`,
+      brandSub: (backendName) => `${backendName} · Vice Phone Launcher`,
       backendLabel: 'Runtime Backend',
       optLangAuto: 'Auto',
       countdownHint: 'Click anywhere in window to cancel',
