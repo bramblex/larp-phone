@@ -1,6 +1,6 @@
 [package]
 name = "larp-webview"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 description = "Unified hidden system WebView2 streaming kernel, PAC VirtualHost router, backend supervisor, and window.larpPhoneApp SDK for Vice Phone"
 license = "GPL-3.0-only"

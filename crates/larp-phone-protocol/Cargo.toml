@@ -1,6 +1,6 @@
 [package]
 name = "larp-phone-protocol"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 description = "Shared LPS1/LPST SHM, LPH1/LPF1 frame pipe, LarpPhoneCtrl duplex NDJSON pipe, and AppManifest schema for Vice Phone"
 license = "GPL-3.0-only"

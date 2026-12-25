@@ -40,6 +40,7 @@ pub const HOME_GRID_ROWS: usize = 4;
 pub const HOME_PAGE_SIZE: usize = HOME_GRID_COLS * HOME_GRID_ROWS;
 // Preserve an app through a missed RT observation. This never extends input ownership.
 const APP_SUSPEND_DELAY: Duration = Duration::from_millis(100);
+const ACTIVE_APP_GAP: Duration = Duration::from_millis(650);
 const RT_STALL_TIMEOUT: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
@@ -55,16 +56,39 @@ enum NativeVisibility {
     Closed,
 }
 
+impl NativeVisibility {
+    fn accepts_input(&self, mode: InputMode, acknowledged: bool) -> bool {
+        match mode {
+            InputMode::Closed => false,
+            InputMode::Native => *self == Self::Open,
+            // LPST measures render observations. LPS1 is the actual backend
+            // lease, including its bounded grace for missing render targets.
+            InputMode::AppActive | InputMode::HubHome => *self != Self::Closed && acknowledged,
+        }
+    }
+}
+
 impl NativePhone {
-    fn observe(&mut self, seq: Option<u64>, now: Instant) -> NativeVisibility {
+    fn observe_status(&mut self, status: Option<(u64, u64)>, now: Instant, app_active: bool) -> NativeVisibility {
+        // A zero sequence with a retained timestamp means a missed render
+        // observation. Both zero means the native mapper left the phone.
+        if status == Some((0, 0)) {
+            *self = Self::default();
+            return NativeVisibility::Closed;
+        }
+        self.observe(status.map(|(seq, _)| seq), now, app_active)
+    }
+
+    fn observe(&mut self, seq: Option<u64>, now: Instant, app_active: bool) -> NativeVisibility {
         match seq {
-            None => {
+            None if !app_active => {
                 *self = Self::default();
                 NativeVisibility::Closed
             }
-            Some(0) => {
+            None | Some(0) => {
+                let delay = if app_active { ACTIVE_APP_GAP } else { APP_SUSPEND_DELAY };
                 let since = *self.missing_since.get_or_insert(now);
-                if self.last_hit.is_some() && now.saturating_duration_since(since) < APP_SUSPEND_DELAY {
+                if self.last_hit.is_some() && now.saturating_duration_since(since) < delay {
                     NativeVisibility::Missing
                 } else {
                     self.last_hit = None;
@@ -75,8 +99,11 @@ impl NativePhone {
                 self.missing_since = None;
                 if let Some((prev, at)) = self.last_hit {
                     if prev == n {
-                        return if now.saturating_duration_since(at) < RT_STALL_TIMEOUT {
+                        let age = now.saturating_duration_since(at);
+                        return if age < RT_STALL_TIMEOUT {
                             NativeVisibility::Open
+                        } else if app_active && age < ACTIVE_APP_GAP {
+                            NativeVisibility::Missing
                         } else {
                             NativeVisibility::Closed
                         };
@@ -209,7 +236,8 @@ impl AppProcessManager {
     fn poll_dead(&mut self) -> Vec<String> {
         let mut dead = Vec::new();
         for (id, (child, _)) in self.children.iter_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
+            if let Ok(Some(status)) = child.try_wait() {
+                tracing::info!("app {id} pid={} exited: {status}", child.id());
                 dead.push(id.clone());
             }
         }
@@ -516,6 +544,12 @@ struct OsTileDto {
     badge_count: u32,
 }
 
+// Keep only the latest foreground departure. No page content, URLs or user input.
+fn record_app_departure(config: &Path, id: &str, cause: &str) {
+    let event = serde_json::json!({"time_ms": now_unix_ms(), "app_id": id, "cause": cause});
+    let _ = std::fs::write(config.with_file_name("larp-phone.last-exit.json"), event.to_string());
+}
+
 pub fn run_phone_loop(
     shared: Arc<PhoneShared>,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<PhoneCommand>,
@@ -565,6 +599,7 @@ pub fn run_phone_loop(
 
     let mut live_apps: HashMap<String, LiveApp> = HashMap::new();
     let mut spawned = AppProcessManager::new();
+    let mut reconnect: Option<(String, Instant)> = None;
     let mut unread_badges: HashMap<String, u32> = HashMap::new();
     let mut last_pushed_settings: HashMap<String, (String, serde_json::Value)> = HashMap::new();
     let mut toast: Option<(String, Instant)> = None;
@@ -874,6 +909,7 @@ pub fn run_phone_loop(
                             shared.music.release_audio_focus(&app_id);
                         }
                         if active_app_id.as_deref() == Some(app_id.as_str()) {
+                            record_app_departure(&shared.config_path, &app_id, "app_exit");
                             if let Some(a) = live_apps.get(&app_id) {
                                 let _ = a.tx.send(PhoneToAppMessage::Lifecycle {
                                     state: LifecycleState::Blur,
@@ -983,21 +1019,13 @@ pub fn run_phone_loop(
                         false,
                     );
                     if active_app_id.as_deref() == Some(app_id.as_str()) && state == PhoneState::AppActive {
-                        active_app_id = None;
-                        frame_coord.set_active_app(None);
-                        poller.set_disable_hold_exit(false);
-                        poller.reset_hold();
-                        state = PhoneState::PhoneHome;
-                        view = HomeView::Desktop;
-                        show_toast(
-                            &mut toast,
-                            if is_zh(active_locale) {
-                                format!("应用 {} 已断开，已返回桌面", app_id)
-                            } else {
-                                format!("{} disconnected, returned home", app_id)
-                            },
-                            1800,
-                        );
+                        // webapp-host retries the control pipe after 600 ms. Keep the
+                        // foreground selection so Welcome + Focus resume the same page.
+                        let retry = spawned.contains_key(&app_id)
+                            && resolved_cache.iter().any(|a| a.id == app_id && a.webapp.is_some());
+                        let grace = if retry { Duration::from_secs(2) } else { Duration::ZERO };
+                        tracing::warn!("control pipe lost: {app_id} conn={conn_id}, grace={grace:?}");
+                        reconnect = Some((app_id, Instant::now() + grace));
                     }
                 }
                 PhoneCommand::WebForceEnterPhone => {
@@ -1131,6 +1159,7 @@ pub fn run_phone_loop(
         // 2. Check spawned app process health
         for id in spawned.poll_dead() {
             if active_app_id.as_deref() == Some(id.as_str()) && !live_apps.contains_key(&id) {
+                record_app_departure(&shared.config_path, &id, "process_exit");
                 shared.music.release_audio_focus(&id);
                 active_app_id = None;
                 frame_coord.set_active_app(None);
@@ -1149,6 +1178,31 @@ pub fn run_phone_loop(
                         1600,
                     );
                 }
+            }
+        }
+
+        if let Some((app_id, deadline)) = reconnect.as_ref() {
+            let active = (state == PhoneState::AppActive).then_some(active_app_id.as_deref()).flatten();
+            if active != Some(app_id.as_str()) || live_apps.contains_key(app_id) {
+                reconnect = None;
+            } else if Instant::now() >= *deadline {
+                record_app_departure(&shared.config_path, app_id, "control_disconnected");
+                active_app_id = None;
+                frame_coord.set_active_app(None);
+                poller.set_disable_hold_exit(false);
+                poller.reset_hold();
+                state = PhoneState::PhoneHome;
+                view = HomeView::Desktop;
+                show_toast(
+                    &mut toast,
+                    if is_zh(active_locale) {
+                        format!("应用 {} 已断开，已返回桌面", app_id)
+                    } else {
+                        format!("{} disconnected, returned home", app_id)
+                    },
+                    1800,
+                );
+                reconnect = None;
             }
         }
 
@@ -1179,7 +1233,9 @@ pub fn run_phone_loop(
                 }
             }
         }
-        let visibility = native_phone.observe(status_sample.map(|st| st.rt_hit_seq), now);
+        let visibility = native_phone.observe_status(
+            status_sample.map(|st| (st.rt_hit_seq, st.last_hit_ms)), now, state == PhoneState::AppActive,
+        );
         if !opts.always_open {
             match visibility {
                 NativeVisibility::Open if state == PhoneState::Closed => {
@@ -1191,6 +1247,14 @@ pub fn run_phone_loop(
                     }
                 }
                 NativeVisibility::Closed if state != PhoneState::Closed => {
+                    if let Some(id) = &active_app_id {
+                        let cause = match status_sample.map(|st| st.rt_hit_seq) {
+                            None => "status_unavailable",
+                            Some(0) => "phone_hidden",
+                            Some(_) => "render_stalled",
+                        };
+                        record_app_departure(&shared.config_path, id, cause);
+                    }
                     handle_phone_closed(
                         &mut state,
                         &mut active_app_id,
@@ -1220,19 +1284,16 @@ pub fn run_phone_loop(
         };
         // Sample held keys even while hidden so restoring the phone cannot replay a press.
         let can_interact = opts.always_open
-            || (visibility == NativeVisibility::Open
-                && (input_mode == InputMode::Native || frame_coord.input_acknowledged()));
+            || visibility.accepts_input(input_mode, frame_coord.input_acknowledged());
         let actions = poller.poll(input_mode, now, lpst_wheel_up, lpst_wheel_down, lpst_input_kind);
-        if !can_interact {
-            poller.reset_hold();
-        }
-        // A short RT gap need not suspend the app, but it must end any held input.
+        let actions = poller.route_actions(actions, can_interact);
+        // Only loss of ownership or of the app session cancels held keys.
         for (id, app) in &mut live_apps {
             if !can_interact || active_app_id.as_ref() != Some(id) || state != PhoneState::AppActive {
                 app.release_keys();
             }
         }
-        for action in actions.into_iter().filter(|_| can_interact) {
+        for action in actions {
             match action {
                 InputAction::InputModeChanged(next_dev_mode) => {
                     for app in live_apps.values() {
@@ -1382,7 +1443,7 @@ pub fn run_phone_loop(
         // 5. Render & publish via built-in WebView2 OS UI or active App FramePipeServer
         // Observe all transitions, including desktop Back and manager commands.
         // Only an acknowledged Vice Phone frame counts as use of the replacement UI.
-        if !opts.always_open && visibility == NativeVisibility::Open {
+        if !opts.always_open && (visibility == NativeVisibility::Open || state == PhoneState::Native) {
             remember_ui(&last_ui_path, &mut last_larp, state, frame_coord.input_acknowledged());
         }
 
@@ -1649,7 +1710,8 @@ pub fn run_phone_loop(
             last_status_sync = now;
         }
 
-        std::thread::sleep(Duration::from_millis(12));
+        let period = Duration::from_millis(if state == PhoneState::AppActive { 4 } else { 12 });
+        std::thread::sleep(period.saturating_sub(now.elapsed()));
     }
 
     if let Some(ref mut hw) = hud_writer {
@@ -3080,11 +3142,48 @@ mod tests {
     }
 
     #[test]
-    fn native_rt_loss_stops_input_before_app_suspend_and_recovers() {
+    fn native_context_exit_bypasses_missing_frame_grace() {
+        use NativeVisibility::*;
+        for app_active in [true, false] {
+            let mut phone = NativePhone::default();
+            let now = Instant::now();
+            let mut tick = |seq, ms| phone.observe_status(Some((seq, ms)), now, app_active);
+            assert_eq!(tick(1, 50), Open);
+            assert_eq!(tick(0, 50), Missing);
+            let closed = tick(0, 0);
+            assert_eq!(closed, Closed);
+            for mode in [InputMode::Native, InputMode::AppActive, InputMode::HubHome] {
+                assert!(!closed.accepts_input(mode, true));
+            }
+            assert_eq!(tick(0, 50), Closed);
+            assert_eq!(tick(2, 80), Open);
+        }
+    }
+
+    #[test]
+    fn render_gap_with_live_lease_preserves_input_until_revoke() {
         use NativeVisibility::*;
         let mut phone = NativePhone::default();
         let start = Instant::now();
-        let mut tick = |seq, ms| phone.observe(seq, start + Duration::from_millis(ms));
+        let mut held = true;
+        for i in 0..1250 {
+            let status = phone.observe(Some(if i % 3 == 1 { 0 } else { i + 1 }),
+                start + Duration::from_millis(i * 4), true);
+            held &= status.accepts_input(InputMode::AppActive, true);
+        }
+        assert!(held);
+        assert!(!Missing.accepts_input(InputMode::AppActive, false));
+        assert!(!Open.accepts_input(InputMode::AppActive, false));
+        assert!(!Closed.accepts_input(InputMode::AppActive, true));
+        assert!(!Missing.accepts_input(InputMode::Native, true));
+    }
+
+    #[test]
+    fn native_rt_loss_debounces_before_app_suspend_and_recovers() {
+        use NativeVisibility::*;
+        let mut phone = NativePhone::default();
+        let start = Instant::now();
+        let mut tick = |seq, ms| phone.observe(seq, start + Duration::from_millis(ms), false);
         assert_eq!(tick(Some(0), 0), Closed);
         assert_eq!(tick(Some(1), 10), Open);
         assert_eq!(tick(Some(0), 26), Missing);
@@ -3095,6 +3194,25 @@ mod tests {
         assert_eq!(tick(Some(3), 361), Closed);
         assert_eq!(tick(Some(3), 400), Closed);
         assert_eq!(tick(None, 401), Closed);
+    }
+
+    #[test]
+    fn active_app_survives_render_gaps_until_suspend_timeout() {
+        use NativeVisibility::*;
+        for gap in [None, Some(0), Some(1)] {
+            let mut phone = NativePhone::default();
+            let start = Instant::now();
+            let mut tick = |seq, ms| phone.observe(seq, start + Duration::from_millis(ms), true);
+            assert_eq!(tick(Some(1), 0), Open);
+            tick(gap, 16);
+            assert_eq!(tick(gap, 250), Missing);
+            assert_eq!(tick(gap, 500), Missing);
+            assert_eq!(tick(Some(2), 510), Open);
+            assert_eq!(tick(Some(0), 550), Missing);
+            assert_eq!(tick(Some(0), 1200), Closed);
+            assert_eq!(tick(Some(3), 1220), Open);
+            assert_eq!(tick(Some(3), 1900), Closed);
+        }
     }
 
     #[test]

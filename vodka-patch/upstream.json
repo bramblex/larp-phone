@@ -1,0 +1,44 @@
+{
+  "repo_url": "https://git.vodka.build/skuza/vodka.git",
+  "ref": "v0.9.1",
+  "commit": "b97d1a94dc5a3dd8f063efb51b03c734fbf9af59",
+  "commit_short": "b97d1a94",
+  "commit_date": "2026-12-23 03:21:20 +0100",
+  "describe": "v0.9.1",
+  "hook_files": [
+    "Cargo.lock",
+    "crates/larp-core/src/lib.rs",
+    "crates/larp-gpu/Cargo.toml",
+    "crates/larp-gpu/src/lib.rs",
+    "crates/larp-gpu/src/barriers.rs",
+    "crates/larp-gpu/src/host.rs",
+    "crates/larp-gpu/src/dlssfg.rs",
+    "crates/larp-gpu/src/queue.rs",
+    "crates/larp-gpu/src/overlay.rs",
+    "crates/larp-gpu/src/overlay/places.rs",
+    "crates/larp-gpu/src/overlay/copy.rs",
+    "crates/larp-hle/src/modules/gameinput.rs",
+    "crates/larp-hle/src/modules/gameinput/mnk.rs",
+    "crates/larp-hle/src/modules/kernel.rs",
+    "crates/larp-hle/src/native_actions.rs",
+    "apps/larp/src/run.rs"
+  ],
+  "added_files": [
+    {
+      "src": "../larp-patch/phone_stream.rs",
+      "dst": "crates/larp-gpu/src/phone_stream.rs"
+    },
+    {
+      "src": "phone_hud.rs",
+      "dst": "crates/larp-gpu/src/overlay/phone_hud.rs"
+    },
+    {
+      "src": "../larp-patch/phone_input.rs",
+      "dst": "crates/larp-hle/src/modules/gameinput/phone_input.rs"
+    },
+    {
+      "src": "../larp-patch/phone_context.rs",
+      "dst": "crates/larp-hle/src/modules/gameinput/phone_context.rs"
+    }
+  ]
+}

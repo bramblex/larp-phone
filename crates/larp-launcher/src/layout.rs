@@ -9,12 +9,55 @@ use serde::{Deserialize, Serialize};
 
 pub const GAME_EXE_NAME: &str = "game_scarlett_master.exe";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameBackend {
+    Larp,
+    Vodka,
+}
+
+impl GameBackend {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Larp => "larp",
+            Self::Vodka => "vodka",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Larp => "LarpCity",
+            Self::Vodka => "VODKA",
+        }
+    }
+
+    pub fn exe_name(self) -> &'static str {
+        match self {
+            Self::Larp => "larp.exe",
+            Self::Vodka => "vodka.exe",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "larp" | "larpcity" => Some(Self::Larp),
+            "vodka" => Some(Self::Vodka),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BackendInstall {
+    pub backend: GameBackend,
+    pub dir: PathBuf,
+    pub exe: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct RuntimeLayout {
     pub self_exe: PathBuf,
     pub self_dir: PathBuf,
-    pub larp_dir: PathBuf,
-    pub larp_exe: PathBuf,
+    pub backends: Vec<BackendInstall>,
     pub phone_exe: PathBuf,
     pub phone_data_dir: PathBuf,
     pub phone_config_path: PathBuf,
@@ -25,6 +68,8 @@ pub struct RuntimeLayout {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LauncherState {
+    #[serde(default)]
+    pub backend: String,
     #[serde(default = "default_preset")]
     pub last_preset: String,
     #[serde(default = "default_true")]
@@ -50,6 +95,7 @@ fn default_locale() -> String {
 impl Default for LauncherState {
     fn default() -> Self {
         Self {
+            backend: String::new(),
             last_preset: default_preset(),
             skip_intro: true,
             enable_phone: true,
@@ -88,7 +134,8 @@ impl Default for LaunchOptions {
 }
 
 impl RuntimeLayout {
-    /// Auto-discovers portable bundle (`<root>\bin\larp.exe`) or dev workspace (`<root>\runtime\Larp\bin\larp.exe`).
+    /// Auto-discovers portable bundle (`<root>\bin\{larp,vodka}.exe`)
+    /// or dev workspace (`<root>\runtime\{Larp,Vodka}\bin\{larp,vodka}.exe`).
     pub fn discover(self_exe: PathBuf) -> Self {
         let self_dir = self_exe
             .parent()
@@ -106,18 +153,33 @@ impl RuntimeLayout {
             }
         }
 
-        // 1. Portable bundle layout: `<dir>\bin\larp.exe`
+        // 1. Portable bundle layout: `<dir>\bin\larp.exe` and/or `<dir>\bin\vodka.exe`
         for base in &candidates {
+            let mut found = Vec::new();
             let larp_exe = base.join("bin").join("larp.exe");
             if larp_exe.is_file() {
+                found.push(BackendInstall {
+                    backend: GameBackend::Larp,
+                    dir: base.clone(),
+                    exe: larp_exe,
+                });
+            }
+            let vodka_exe = base.join("bin").join("vodka.exe");
+            if vodka_exe.is_file() {
+                found.push(BackendInstall {
+                    backend: GameBackend::Vodka,
+                    dir: base.clone(),
+                    exe: vodka_exe,
+                });
+            }
+            if !found.is_empty() {
                 let phone_exe = base.join("bin").join("larp-phone.exe");
                 let phone_data_dir = base.join("larp-phone");
                 let icon = base.join("bin").join("gta6.ico");
                 return Self {
                     self_exe: self_exe.clone(),
                     self_dir: base.clone(),
-                    larp_dir: base.clone(),
-                    larp_exe,
+                    backends: found,
                     phone_exe,
                     phone_config_path: phone_data_dir.join("larp-phone.json"),
                     phone_example_config: phone_data_dir.join("larp-phone.example.json"),
@@ -128,11 +190,28 @@ impl RuntimeLayout {
             }
         }
 
-        // 2. Dev workspace layout: `<dir>\runtime\Larp\bin\larp.exe`
+        // 2. Dev workspace layout: `<dir>\runtime\Larp\bin\larp.exe` and/or `<dir>\runtime\Vodka\bin\vodka.exe`
         for base in &candidates {
+            let mut found = Vec::new();
             let larp_dir = base.join("runtime").join("Larp");
             let larp_exe = larp_dir.join("bin").join("larp.exe");
             if larp_exe.is_file() {
+                found.push(BackendInstall {
+                    backend: GameBackend::Larp,
+                    dir: larp_dir.clone(),
+                    exe: larp_exe,
+                });
+            }
+            let vodka_dir = base.join("runtime").join("Vodka");
+            let vodka_exe = vodka_dir.join("bin").join("vodka.exe");
+            if vodka_exe.is_file() {
+                found.push(BackendInstall {
+                    backend: GameBackend::Vodka,
+                    dir: vodka_dir.clone(),
+                    exe: vodka_exe,
+                });
+            }
+            if !found.is_empty() {
                 let phone_data_dir = base.join("runtime").join("Larp-Phone");
                 let phone_exe_rt = phone_data_dir.join("larp-phone.exe");
                 let phone_exe_target = base
@@ -146,17 +225,20 @@ impl RuntimeLayout {
                 } else {
                     phone_exe_target
                 };
-                let icon = larp_dir.join("bin").join("gta6.ico");
+                let icon = found
+                    .iter()
+                    .map(|b| b.dir.join("bin").join("gta6.ico"))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| self_exe.clone());
                 return Self {
                     self_exe: self_exe.clone(),
                     self_dir: base.clone(),
-                    larp_dir,
-                    larp_exe,
+                    backends: found,
                     phone_exe,
                     phone_config_path: phone_data_dir.join("larp-phone.json"),
                     phone_example_config: phone_data_dir.join("larp-phone.example.json"),
                     phone_data_dir,
-                    icon_path: if icon.is_file() { icon } else { self_exe },
+                    icon_path: icon,
                     mode_label: "workspace",
                 };
             }
@@ -165,8 +247,11 @@ impl RuntimeLayout {
         // Fallback to portable layout beside Launcher.exe
         let phone_data_dir = self_dir.join("larp-phone");
         Self {
-            larp_dir: self_dir.clone(),
-            larp_exe: self_dir.join("bin").join("larp.exe"),
+            backends: vec![BackendInstall {
+                backend: GameBackend::Larp,
+                dir: self_dir.clone(),
+                exe: self_dir.join("bin").join("larp.exe"),
+            }],
             phone_exe: self_dir.join("bin").join("larp-phone.exe"),
             phone_config_path: phone_data_dir.join("larp-phone.json"),
             phone_example_config: phone_data_dir.join("larp-phone.example.json"),
@@ -178,19 +263,46 @@ impl RuntimeLayout {
         }
     }
 
-    pub fn game_dir_file(&self) -> PathBuf {
-        self.larp_dir.join("game-dir.txt")
+    pub fn active_backend(&self, requested: &str) -> &BackendInstall {
+        if let Some(wanted) = GameBackend::parse(requested) {
+            if let Some(found) = self.backends.iter().find(|b| b.backend == wanted) {
+                return found;
+            }
+        }
+        self.backends.iter().find(|b| b.backend == GameBackend::Vodka)
+            .unwrap_or(&self.backends[0])
+    }
+
+    pub fn primary_dir(&self) -> &Path {
+        &self.backends[0].dir
+    }
+
+    pub fn game_dir_file_for(&self, inst: &BackendInstall) -> PathBuf {
+        inst.dir.join("game-dir.txt")
     }
 
     pub fn state_file(&self) -> PathBuf {
-        self.larp_dir.join("launcher-state.json")
+        self.primary_dir().join("launcher-state.json")
     }
 
-    pub fn read_game_dir(&self) -> String {
-        fs::read_to_string(self.game_dir_file())
-            .ok()
-            .and_then(|s| s.lines().next().map(|l| l.trim().trim_start_matches('\u{feff}').to_string()))
-            .unwrap_or_default()
+    pub fn read_game_dir(&self, inst: &BackendInstall) -> String {
+        let read_one = |p: PathBuf| {
+            fs::read_to_string(p).ok().and_then(|s| {
+                s.lines()
+                    .next()
+                    .map(|l| l.trim().trim_start_matches('\u{feff}').to_string())
+                    .filter(|l| !l.is_empty())
+            })
+        };
+        if let Some(dir) = read_one(self.game_dir_file_for(inst)) {
+            return dir;
+        }
+        for other in &self.backends {
+            if let Some(dir) = read_one(self.game_dir_file_for(other)) {
+                return dir;
+            }
+        }
+        String::new()
     }
 
     pub fn write_game_dir(&self, dir: &Path, locale: &str) -> Result<String, String> {
@@ -204,21 +316,29 @@ impl RuntimeLayout {
             });
         }
         let clean = dir.to_string_lossy().to_string();
-        if let Some(parent) = self.game_dir_file().parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(self.game_dir_file(), format!("{clean}\r\n")).map_err(|e| {
-            if is_zh {
-                format!("写入 game-dir.txt 失败: {e}")
-            } else {
-                format!("Failed to write game-dir.txt: {e}")
+        let mut written_any = false;
+        for inst in &self.backends {
+            let file = self.game_dir_file_for(inst);
+            if let Some(parent) = file.parent() {
+                let _ = fs::create_dir_all(parent);
             }
-        })?;
+            fs::write(&file, format!("{clean}\r\n")).map_err(|e| {
+                if is_zh {
+                    format!("写入 game-dir.txt 失败: {e}")
+                } else {
+                    format!("Failed to write game-dir.txt: {e}")
+                }
+            })?;
+            written_any = true;
+        }
+        if !written_any {
+            return Err("No runtime backend directory available".to_string());
+        }
         Ok(clean)
     }
 
     /// Resolves effective UI locale (`"zh-CN"` | `"en-US"`) using:
-    /// Launcher explicit pref -> `larp-phone.json` explicit pref -> `larp` `settings.ini` -> OS language.
+    /// Launcher explicit pref -> `larp-phone.json` explicit pref -> active backend `settings.ini` -> OS language.
     pub fn resolve_locale(&self, st: &LauncherState) -> &'static str {
         let pref = st.normalized_locale_pref();
         if pref != LOCALE_AUTO {
@@ -234,7 +354,8 @@ impl RuntimeLayout {
                 }
             }
         }
-        resolve_effective_locale(LOCALE_AUTO, None, Some(&self.larp_dir))
+        let active = self.active_backend(&st.backend);
+        resolve_effective_locale(LOCALE_AUTO, None, Some(&active.dir))
     }
 
     /// Mirrors Launcher locale preference into `larp-phone.json` (creating it if needed so first-run selection persists).
@@ -259,10 +380,13 @@ impl RuntimeLayout {
     }
 
     pub fn load_state(&self) -> LauncherState {
-        fs::read_to_string(self.state_file())
+        let mut st = fs::read_to_string(self.state_file())
             .ok()
             .and_then(|raw| serde_json::from_str::<LauncherState>(&raw).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let active = self.active_backend(&st.backend);
+        st.backend = active.backend.id().to_string();
+        st
     }
 
     pub fn save_state(&self, st: &LauncherState) {
@@ -271,26 +395,25 @@ impl RuntimeLayout {
         }
     }
 
-    pub fn read_build_label(&self) -> String {
-        let bt = self.larp_dir.join("BUILD.txt");
+    pub fn read_build_label(&self, inst: &BackendInstall) -> String {
+        let bt = inst.dir.join("BUILD.txt");
         let Ok(raw) = fs::read_to_string(bt) else {
-            return format!("Vice Phone v{}", env!("CARGO_PKG_VERSION"));
+            return format!("{} · v{}", inst.backend.id(), env!("CARGO_PKG_VERSION"));
         };
         if let Some(first) = raw.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-            // Compact label if it's the portable bundle header
+            for line in raw.lines() {
+                if let Some(v) = line.strip_prefix("UpstreamRef:") {
+                    return format!("{}-{} · v{}", inst.backend.id(), v.trim(), env!("CARGO_PKG_VERSION"));
+                }
+            }
             if let Some(start) = first.find('(') {
                 if let Some(end) = first[start + 1..].find(')') {
                     return first[start + 1..start + 1 + end].to_string();
                 }
             }
-            for line in raw.lines() {
-                if let Some(v) = line.strip_prefix("UpstreamRef:") {
-                    return format!("larp-{} · v{}", v.trim(), env!("CARGO_PKG_VERSION"));
-                }
-            }
             return first.to_string();
         }
-        format!("Vice Phone v{}", env!("CARGO_PKG_VERSION"))
+        format!("{} · v{}", inst.backend.id(), env!("CARGO_PKG_VERSION"))
     }
 
     pub fn ensure_phone_config(&self) {
@@ -300,9 +423,9 @@ impl RuntimeLayout {
         }
     }
 
-    pub fn read_options_ini(&self) -> LaunchOptions {
+    pub fn read_options_ini(&self, inst: &BackendInstall) -> LaunchOptions {
         let mut opt = LaunchOptions::default();
-        let Ok(raw) = fs::read_to_string(self.larp_dir.join("options.ini")) else {
+        let Ok(raw) = fs::read_to_string(inst.dir.join("options.ini")) else {
             return opt;
         };
         for line in raw.lines() {
@@ -338,9 +461,9 @@ impl RuntimeLayout {
         opt
     }
 
-    pub fn read_user_env(&self) -> BTreeMap<String, Option<String>> {
+    pub fn read_user_env(&self, inst: &BackendInstall) -> BTreeMap<String, Option<String>> {
         let mut map = BTreeMap::new();
-        let Ok(raw) = fs::read_to_string(self.larp_dir.join("user.env")) else {
+        let Ok(raw) = fs::read_to_string(inst.dir.join("user.env")) else {
             return map;
         };
         for line in raw.lines() {
@@ -392,7 +515,7 @@ mod tests {
         )
         .unwrap();
         let layout = RuntimeLayout::discover(tmp.join("Launcher.exe"));
-        let opt = layout.read_options_ini();
+        let opt = layout.read_options_ini(layout.active_backend(""));
         assert_eq!(opt.frame_rate, "40");
         assert_eq!(opt.stream_budget, "2500");
         let _ = fs::remove_dir_all(&tmp);
@@ -411,10 +534,40 @@ mod tests {
         )
         .unwrap();
         let layout = RuntimeLayout::discover(tmp.join("Launcher.exe"));
-        let env = layout.read_user_env();
+        let env = layout.read_user_env(layout.active_backend(""));
         assert_eq!(env.get("LARP_PROMPTS"), Some(&Some("keys".into())));
         assert_eq!(env.get("LARP_PHONE"), Some(&Some("0".into())));
         assert_eq!(env.get("LARP_FOO"), Some(&None));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discovers_vodka_portable_and_dual_workspace() {
+        let base = std::env::temp_dir().join(format!(
+            "larp_launcher_vodka_disc_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let portable = base.join("portable");
+        fs::create_dir_all(portable.join("bin")).unwrap();
+        fs::write(portable.join("bin").join("vodka.exe"), b"").unwrap();
+        let p_layout = RuntimeLayout::discover(portable.join("Launcher.exe"));
+        assert_eq!(p_layout.backends.len(), 1);
+        assert_eq!(p_layout.backends[0].backend, GameBackend::Vodka);
+
+        let ws = base.join("ws");
+        fs::create_dir_all(ws.join("runtime").join("Larp").join("bin")).unwrap();
+        fs::create_dir_all(ws.join("runtime").join("Vodka").join("bin")).unwrap();
+        fs::write(ws.join("runtime").join("Larp").join("bin").join("larp.exe"), b"").unwrap();
+        fs::write(ws.join("runtime").join("Vodka").join("bin").join("vodka.exe"), b"").unwrap();
+        let w_layout = RuntimeLayout::discover(ws.join("Launcher.exe"));
+        assert_eq!(w_layout.backends.len(), 2);
+        assert_eq!(w_layout.load_state().backend, "vodka");
+        assert_eq!(w_layout.active_backend("unknown").backend, GameBackend::Vodka);
+        w_layout.save_state(&LauncherState { backend: "larp".into(), ..Default::default() });
+        assert_eq!(w_layout.load_state().backend, "larp");
+        assert_eq!(w_layout.active_backend("vodka").backend, GameBackend::Vodka);
+        assert_eq!(w_layout.active_backend("larp").backend, GameBackend::Larp);
+        let _ = fs::remove_dir_all(&base);
     }
 }

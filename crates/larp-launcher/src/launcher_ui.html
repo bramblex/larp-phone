@@ -104,6 +104,51 @@
     white-space: nowrap;
   }
 
+  .backend-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: 13px;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+  }
+  .backend-bar.show { display: flex; }
+  .backend-label {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: rgba(246, 244, 255, 0.84);
+    text-transform: uppercase;
+  }
+  .backend-pills {
+    display: inline-flex;
+    gap: 8px;
+  }
+  .backend-pill {
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--muted);
+    background: rgba(12, 10, 22, 0.78);
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  }
+  .backend-pill:hover {
+    color: var(--text);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .backend-pill.active {
+    color: #fff;
+    border-color: var(--cyan);
+    background: linear-gradient(120deg, rgba(34, 211, 238, 0.22), rgba(255, 46, 147, 0.14));
+    box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.30);
+  }
+
   .card {
     background: var(--card);
     border: 1px solid var(--card-border);
@@ -343,6 +388,11 @@
     <span class="cd-hint" id="countdown-hint">点击窗口任意位置取消倒计时</span>
   </div>
 
+  <div class="backend-bar" id="backend-bar">
+    <span class="backend-label" id="backend-label">运行引擎后端</span>
+    <div class="backend-pills" id="backend-pills"></div>
+  </div>
+
   <section class="card">
     <div class="sec-head">
       <div class="sec-title" id="sec-dir-title">游戏本体目录 (game_scarlett_master.exe)</div>
@@ -402,6 +452,9 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   let state = {
+    backend: 'larp',
+    backend_name: 'LarpCity',
+    available_backends: [],
     build_label: '',
     game_dir: '',
     game_dir_valid: false,
@@ -412,15 +465,17 @@
     locale_pref: 'auto',
     shortcut_status: 'missing',
     larp_running: false,
+    running_exe: '',
     has_phone_exe: true,
   };
 
   const I18N = {
     'zh-CN': {
-      brandSub: 'Vice Phone 启动器 · Leonida 原生 WebView2',
+      brandSub: (backendName) => `${backendName} · Vice Phone 启动器 · Leonida 原生 WebView2`,
+      backendLabel: '运行引擎后端',
       optLangAuto: '自动',
       countdownHint: '点击窗口任意位置取消倒计时',
-      countdownText: (sec, preset) => `${sec} 秒后自动按上次预设启动（${preset}）`,
+      countdownText: (sec, target) => `${sec} 秒后自动按上次预设启动（${target}）`,
       secDirTitle: '游戏本体目录 (game_scarlett_master.exe)',
       dirPlaceholder: '点击右侧按钮选择 GTA VI 游戏本体文件夹',
       btnPickDir: '选择游戏目录',
@@ -438,18 +493,19 @@
       btnLaunching: '正在启动游戏...',
       btnRunning: '游戏正在运行中',
       btnNeedDir: '请先选择 GTA VI 游戏目录',
-      btnLaunchCountdown: (sec, preset) => `▶ 继续上次启动（${sec}s · ${preset}）`,
-      btnLaunch: (preset) => `▶ 启动游戏（${preset}）`,
+      btnLaunchCountdown: (sec, target) => `▶ 继续上次启动（${sec}s · ${target}）`,
+      btnLaunch: (target) => `▶ 启动游戏（${target}）`,
       btnManager: '📱 Vice Phone 管理窗口',
       scMatches: '✓ 桌面图标已创建（点击重建）',
       scElsewhere: '🖥️ 更新桌面图标指向当前目录',
       scCreate: '🖥️ 一键创建桌面图标',
     },
     'en-US': {
-      brandSub: 'Vice Phone Launcher · Leonida Native WebView2',
+      brandSub: (backendName) => `${backendName} · Vice Phone Launcher · Leonida Native WebView2`,
+      backendLabel: 'Runtime Backend',
       optLangAuto: 'Auto',
       countdownHint: 'Click anywhere in window to cancel',
-      countdownText: (sec, preset) => `Auto-launching last preset (${preset}) in ${sec}s`,
+      countdownText: (sec, target) => `Auto-launching last preset (${target}) in ${sec}s`,
       secDirTitle: 'Game Directory (game_scarlett_master.exe)',
       dirPlaceholder: 'Click the button to select your GTA VI game root folder',
       btnPickDir: 'Browse Folder',
@@ -467,8 +523,8 @@
       btnLaunching: 'Launching Game...',
       btnRunning: 'Game Is Running',
       btnNeedDir: 'Select GTA VI Game Folder First',
-      btnLaunchCountdown: (sec, preset) => `▶ Resume Last Preset (${sec}s · ${preset})`,
-      btnLaunch: (preset) => `▶ Launch Game (${preset})`,
+      btnLaunchCountdown: (sec, target) => `▶ Resume Last Preset (${sec}s · ${target})`,
+      btnLaunch: (target) => `▶ Launch Game (${target})`,
       btnManager: '📱 Vice Phone Manager',
       scMatches: '✓ Desktop Shortcut Ready (Rebuild)',
       scElsewhere: '🖥️ Update Desktop Shortcut Target',
@@ -510,6 +566,7 @@
     $('btn-launch').textContent = dict().btnLaunching;
     post({
       type: 'launch',
+      backend: state.backend,
       last_preset: state.last_preset,
       skip_intro: state.skip_intro,
       enable_phone: state.enable_phone,
@@ -562,8 +619,11 @@
 
   function render() {
     const t = dict();
+    const backendName = state.backend_name || (state.backend === 'vodka' ? 'VODKA' : 'LarpCity');
+    const backends = Array.isArray(state.available_backends) ? state.available_backends : [];
     document.documentElement.lang = state.locale === 'en-US' ? 'en-US' : 'zh-CN';
-    $('brand-sub').textContent = t.brandSub;
+    $('brand-sub').textContent = t.brandSub(backendName);
+    $('backend-label').textContent = t.backendLabel;
     $('opt-lang-auto').textContent = t.optLangAuto;
     $('lang-select').value = state.locale_pref || 'auto';
     $('countdown-hint').textContent = t.countdownHint;
@@ -580,6 +640,30 @@
     $('btn-manager').textContent = t.btnManager;
 
     $('ver-pill').textContent = state.build_label || 'Vice Phone Launcher';
+
+    const backendBar = $('backend-bar');
+    const pillsWrap = $('backend-pills');
+    if (backends.length > 1) {
+      backendBar.classList.add('show');
+      pillsWrap.innerHTML = '';
+      for (const b of backends) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'backend-pill' + (b.id === state.backend ? ' active' : '');
+        btn.textContent = b.name;
+        btn.addEventListener('click', () => {
+          if (state.backend === b.id) return;
+          state.backend = b.id;
+          state.backend_name = b.name;
+          if (b.build_label) state.build_label = b.build_label;
+          render();
+          persistState();
+        });
+        pillsWrap.appendChild(btn);
+      }
+    } else {
+      backendBar.classList.remove('show');
+    }
 
     const dirEl = $('game-dir');
     if (state.game_dir) {
@@ -609,10 +693,11 @@
     runBadge.style.display = state.larp_running ? 'inline-block' : 'none';
 
     const presetLabel = isX ? 'Xbox Series X' : 'Xbox Series S';
+    const targetLabel = backends.length > 1 ? `${backendName} · ${presetLabel}` : presetLabel;
     const cdBar = $('countdown-bar');
     if (countdownActive && state.game_dir_valid && !state.larp_running) {
       cdBar.classList.add('show');
-      $('countdown-text').textContent = t.countdownText(countdownSec, presetLabel);
+      $('countdown-text').textContent = t.countdownText(countdownSec, targetLabel);
     } else {
       cdBar.classList.remove('show');
     }
@@ -629,10 +714,10 @@
       launchBtn.textContent = t.btnNeedDir;
     } else if (countdownActive) {
       launchBtn.disabled = false;
-      launchBtn.textContent = t.btnLaunchCountdown(countdownSec, presetLabel);
+      launchBtn.textContent = t.btnLaunchCountdown(countdownSec, targetLabel);
     } else {
       launchBtn.disabled = false;
-      launchBtn.textContent = t.btnLaunch(presetLabel);
+      launchBtn.textContent = t.btnLaunch(targetLabel);
     }
 
     $('btn-manager').disabled = !state.has_phone_exe;
@@ -650,6 +735,7 @@
   function persistState() {
     post({
       type: 'save_prefs',
+      backend: state.backend,
       last_preset: state.last_preset,
       skip_intro: state.skip_intro,
       enable_phone: state.enable_phone,

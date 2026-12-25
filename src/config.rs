@@ -346,7 +346,7 @@ impl PhoneConfig {
         normalize_locale_pref(&self.locale)
     }
 
-    /// Best-effort discovery of the companion `larp` runtime directory containing `data\*\settings.ini`.
+    /// Best-effort discovery of the companion `larp` / `vodka` runtime directory containing `data\*\settings.ini`.
     pub fn discover_larp_dir(config_path: &Path) -> Option<PathBuf> {
         let base = config_base_dir(config_path);
         if let Some(parent) = base.parent() {
@@ -354,10 +354,12 @@ impl PhoneConfig {
             if parent.join("data").is_dir() {
                 return Some(parent.to_path_buf());
             }
-            // Dev workspace: `<root>\runtime\Larp-Phone\larp-phone.json` -> `<root>\runtime\Larp\data`
-            let sibling_larp = parent.join("Larp");
-            if sibling_larp.join("data").is_dir() {
-                return Some(sibling_larp);
+            // Dev workspace: `<root>\runtime\Larp-Phone\larp-phone.json` -> `<root>\runtime\Larp\data` or `Vodka\data`
+            for sibling in ["Larp", "Vodka"] {
+                let candidate = parent.join(sibling);
+                if candidate.join("data").is_dir() {
+                    return Some(candidate);
+                }
             }
         }
         if base.join("data").is_dir() {

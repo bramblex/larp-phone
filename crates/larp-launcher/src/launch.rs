@@ -5,30 +5,44 @@ use std::process::{Command, Stdio};
 
 use larp_phone_protocol::LOCALE_ZH_CN;
 
-use crate::layout::{GAME_EXE_NAME, LauncherState, RuntimeLayout};
+use crate::layout::{GAME_EXE_NAME, GameBackend, LauncherState, RuntimeLayout};
 use crate::win_shell::is_process_running;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Launches `larp.exe` (zero console window) and attaches `larp-phone.exe --watch-pid <larp_pid>`.
+pub fn is_any_game_running() -> Option<&'static str> {
+    if is_process_running("larp.exe") {
+        Some("larp.exe")
+    } else if is_process_running("vodka.exe") {
+        Some("vodka.exe")
+    } else {
+        None
+    }
+}
+
+/// Launches the selected backend (`larp.exe` or `vodka.exe`, zero console window)
+/// and attaches `larp-phone.exe --watch-pid <pid>`.
 pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) -> Result<u32, String> {
     let is_zh = locale == LOCALE_ZH_CN;
-    if is_process_running("larp.exe") {
+    if let Some(running) = is_any_game_running() {
         return Err(if is_zh {
-            "GTA VI (larp.exe) 已在运行中，请勿重复启动".into()
+            format!("GTA VI ({running}) 已在运行中，请勿重复启动")
         } else {
-            "GTA VI (larp.exe) is already running".into()
-        });
-    }
-    if !layout.larp_exe.is_file() {
-        return Err(if is_zh {
-            format!("未找到核心程序 larp.exe（预期位置：{}）", layout.larp_exe.display())
-        } else {
-            format!("larp.exe not found (expected at {})", layout.larp_exe.display())
+            format!("GTA VI ({running}) is already running")
         });
     }
 
-    let game_dir_raw = layout.read_game_dir();
+    let inst = layout.active_backend(&req.backend);
+    let exe_name = inst.backend.exe_name();
+    if !inst.exe.is_file() {
+        return Err(if is_zh {
+            format!("未找到核心程序 {exe_name}（预期位置：{}）", inst.exe.display())
+        } else {
+            format!("{exe_name} not found (expected at {})", inst.exe.display())
+        });
+    }
+
+    let game_dir_raw = layout.read_game_dir(inst);
     if !RuntimeLayout::is_valid_game_dir(&game_dir_raw) {
         return Err(if is_zh {
             format!("请先选择包含 {GAME_EXE_NAME} 的 GTA VI 游戏目录")
@@ -40,23 +54,23 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) ->
 
     layout.save_state(req);
 
-    let bin_dir = layout
-        .larp_exe
+    let bin_dir = inst
+        .exe
         .parent()
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| layout.larp_dir.join("bin"));
-    let cache_dir = layout.larp_dir.join("cache");
-    let data_dir = layout.larp_dir.join("data");
-    let logs_dir = layout.larp_dir.join("logs");
+        .unwrap_or_else(|| inst.dir.join("bin"));
+    let cache_dir = inst.dir.join("cache");
+    let data_dir = inst.dir.join("data");
+    let logs_dir = inst.dir.join("logs");
     let _ = fs::create_dir_all(&cache_dir);
     let _ = fs::create_dir_all(&data_dir);
     let _ = fs::create_dir_all(&logs_dir);
 
-    let opt = layout.read_options_ini();
-    let user_env = layout.read_user_env();
+    let opt = layout.read_options_ini(inst);
+    let user_env = layout.read_user_env(inst);
 
-    let mut cmd = Command::new(&layout.larp_exe);
-    cmd.current_dir(&layout.larp_dir);
+    let mut cmd = Command::new(&inst.exe);
+    cmd.current_dir(&inst.dir);
 
     // Clear inherited LARP_* variables for clean reproducible runs
     for (k, _) in std::env::vars() {
@@ -77,9 +91,19 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) ->
         .env("LARP_DESCRIPTOR_STRIPES", "1")
         .env("LARP_PHONE", if req.enable_phone { "1" } else { "0" });
 
+    if inst.backend == GameBackend::Vodka {
+        let streamline_dir = bin_dir.join("streamline");
+        if streamline_dir.is_dir() {
+            cmd.env("LARP_STREAMLINE_DIR", &streamline_dir);
+        }
+        let mfg_dll = bin_dir.join("mfg").join("MFGUnlocker.dll");
+        if mfg_dll.is_file() {
+            cmd.env("LARP_MFG_UNLOCKER", &mfg_dll);
+        }
+    }
+
     let mut phone_enabled = req.enable_phone;
     for (k, v) in &user_env {
-        // Never allow accidental pipeline wait regression if omitted, honor explicit user.env
         match v {
             Some(val) => {
                 if k.eq_ignore_ascii_case("LARP_PHONE") {
@@ -121,12 +145,12 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) ->
     cmd.creation_flags(CREATE_NO_WINDOW);
     let child = cmd.spawn().map_err(|e| {
         if is_zh {
-            format!("启动 larp.exe 失败: {e}")
+            format!("启动 {exe_name} 失败: {e}")
         } else {
-            format!("Failed to launch larp.exe: {e}")
+            format!("Failed to launch {exe_name}: {e}")
         }
     })?;
-    let larp_pid = child.id();
+    let host_pid = child.id();
 
     if phone_enabled && layout.phone_exe.is_file() {
         layout.ensure_phone_config();
@@ -136,12 +160,12 @@ pub fn launch_game(layout: &RuntimeLayout, req: &LauncherState, locale: &str) ->
             .arg("--config")
             .arg(&layout.phone_config_path)
             .arg("--watch-pid")
-            .arg(larp_pid.to_string())
+            .arg(host_pid.to_string())
             .creation_flags(CREATE_NO_WINDOW);
         let _ = phone_cmd.spawn();
     }
 
-    Ok(larp_pid)
+    Ok(host_pid)
 }
 
 /// Opens Vice Phone's built-in WebView2 Manager window (zero console window).

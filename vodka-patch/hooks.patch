@@ -1,0 +1,1027 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6b45d5df..cf2606b6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -306,6 +306,7 @@ dependencies = [
+  "anyhow",
+  "blake3",
+  "cc",
++ "larp-core",
+  "larp-formats",
+  "larp-overlay",
+  "larp-pipeline",
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 2af8ae5d..23574843 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -365,6 +365,8 @@ pub fn run(
+     larp_hle::mouselook::install_for(&hash, image.base());
+     larp_hle::vehicle::install_for(&hash, image.base());
+     larp_hle::native_actions::install_for(&hash, image.base());
++    // SAFETY: mapped title before execution, checked by the context installer.
++    unsafe { larp_hle::modules::gameinput::phone_context::install(&hash, image.base()) };
+     crate::hooks::render_phases(&hash, image.base());
+     crate::hooks::render_phases_create(&hash, image.base());
+     crate::hooks::reflex(&hash, image.base());
+diff --git a/crates/larp-core/src/lib.rs b/crates/larp-core/src/lib.rs
+index 9526892b..cf81d9fb 100644
+--- a/crates/larp-core/src/lib.rs
++++ b/crates/larp-core/src/lib.rs
+@@ -14,6 +14,202 @@ pub mod switch;
+ pub use config::Config;
+ pub use policy::{PolicyError, ensure_outside_repo};
+ 
++/// Lightweight i18n helper shared with `larp-gpu`'s `phone_stream` module.
++pub mod i18n {
++    use std::sync::{Mutex, OnceLock};
++
++    static ACTIVE_LANG: OnceLock<Mutex<&'static str>> = OnceLock::new();
++
++    fn normalize_lang(raw: &str) -> &'static str {
++        let lower = raw.trim().replace('_', "-").to_ascii_lowercase();
++        if lower.is_empty() || matches!(lower.as_str(), "auto" | "default" | "system") {
++            return "";
++        }
++        if lower.starts_with("zh-tw")
++            || lower.starts_with("zh-hk")
++            || lower.starts_with("zh-mo")
++            || lower.starts_with("zh-hant")
++        {
++            "zh-TW"
++        } else if lower.starts_with("zh") {
++            "zh-CN"
++        } else if lower.starts_with("en") {
++            "en-US"
++        } else if lower.starts_with("ja") {
++            "ja-JP"
++        } else if lower.starts_with("ko") {
++            "ko-KR"
++        } else if lower.starts_with("fr") {
++            "fr-FR"
++        } else if lower.starts_with("de") {
++            "de-DE"
++        } else if lower.starts_with("es") {
++            "es-ES"
++        } else if lower.starts_with("pt") {
++            "pt-BR"
++        } else if lower.starts_with("ru") {
++            "ru-RU"
++        } else {
++            Box::leak(raw.trim().replace('_', "-").into_boxed_str())
++        }
++    }
++
++    pub fn set_language(raw: &str) {
++        let norm = normalize_lang(raw);
++        if norm.is_empty() {
++            return;
++        }
++        let slot = ACTIVE_LANG.get_or_init(|| Mutex::new(""));
++        *slot.lock().unwrap_or_else(|e| e.into_inner()) = norm;
++    }
++
++    pub fn language() -> &'static str {
++        let slot = ACTIVE_LANG.get_or_init(|| {
++            let from_env = std::env::var("LARP_GAME_LANGUAGE")
++                .ok()
++                .map(|v| normalize_lang(&v))
++                .unwrap_or("");
++            Mutex::new(from_env)
++        });
++        let cur = *slot.lock().unwrap_or_else(|e| e.into_inner());
++        if !cur.is_empty() {
++            cur
++        } else {
++            "en-US"
++        }
++    }
++
++    pub fn char_width(c: char) -> usize {
++        let u = c as u32;
++        if (0x1100..=0x115F).contains(&u)
++            || (0x2E80..=0xA4CF).contains(&u)
++            || (0xAC00..=0xD7A3).contains(&u)
++            || (0xF900..=0xFAFF).contains(&u)
++            || (0xFE10..=0xFE19).contains(&u)
++            || (0xFE30..=0xFE6F).contains(&u)
++            || (0xFF00..=0xFF60).contains(&u)
++            || (0xFFE0..=0xFFE6).contains(&u)
++            || (0x20000..=0x3FFFD).contains(&u)
++        {
++            2
++        } else {
++            1
++        }
++    }
++
++    pub fn display_width(s: &str) -> usize {
++        s.chars().map(char_width).sum()
++    }
++}
++
++static PHONE_HIJACK_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++static PHONE_INPUT_LEASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++static PHONE_WHEEL_UP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++static PHONE_WHEEL_DOWN_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++/// Last active input device kind reported to Vice Phone (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
++static PHONE_LAST_INPUT_KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// Records a raw `WM_MOUSEWHEEL` delta swallowed while Vice Phone input hijack is active.
++pub fn record_phone_wheel(delta: i32) {
++    if delta > 0 {
++        PHONE_WHEEL_UP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    } else if delta < 0 {
++        PHONE_WHEEL_DOWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// Returns monotonic `(wheel_up_seq, wheel_down_seq)` counters for `Local\LarpPhoneStatus` (`LPST`).
++pub fn phone_wheel_seqs() -> (u32, u32) {
++    (
++        PHONE_WHEEL_UP_SEQ.load(std::sync::atomic::Ordering::Relaxed),
++        PHONE_WHEEL_DOWN_SEQ.load(std::sync::atomic::Ordering::Relaxed),
++    )
++}
++
++/// Updates the last active input device kind (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
++pub fn set_phone_last_input_kind(kind: u32) {
++    PHONE_LAST_INPUT_KIND.store(kind, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// Returns the last active input device kind (`0 = unknown`, `1 = kbm`, `2 = gamepad`).
++pub fn phone_last_input_kind() -> u32 {
++    PHONE_LAST_INPUT_KIND.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++fn phone_hijack_now_ms() -> u64 {
++    PHONE_HIJACK_START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
++}
++
++static PHONE_TOGGLE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++// Updated only by the title input mapper. Offscreen RT activity cannot renew it.
++static PHONE_CONTEXT_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++pub fn set_phone_context(active: bool) {
++    use std::sync::atomic::Ordering;
++    if active {
++        PHONE_CONTEXT_UNTIL.store(phone_hijack_now_ms() + 300, Ordering::Release);
++    } else if PHONE_CONTEXT_UNTIL.swap(0, Ordering::AcqRel) != 0 {
++        reserve_phone_toggle(false);
++        set_phone_input(PhoneInput::Game, 0);
++    }
++}
++
++pub fn phone_context_active() -> bool {
++    let until = PHONE_CONTEXT_UNTIL.load(std::sync::atomic::Ordering::Acquire);
++    until != 0 && phone_hijack_now_ms() < until
++}
++
++pub fn reserve_phone_toggle(active: bool) {
++    let until = if active { phone_hijack_now_ms() + 100 } else { 0 };
++    PHONE_TOGGLE_UNTIL.store(until, std::sync::atomic::Ordering::Release);
++}
++
++pub fn phone_toggle_reserved() -> bool {
++    let until = PHONE_TOGGLE_UNTIL.load(std::sync::atomic::Ordering::Acquire);
++    until != 0 && phone_hijack_now_ms() < until && phone_context_active()
++}
++
++/// The desktop returns B to the game while still supplying the phone texture.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[repr(u64)]
++pub enum PhoneInput {
++    Game = 0,
++    Hub = 1,
++    Desktop = 2,
++    DesktopCancel = 3,
++}
++
++pub fn set_phone_input(mode: PhoneInput, lease_ms: u64) {
++    // One atomic snapshot keeps the route and its expiry together.
++    let value = if mode == PhoneInput::Game {
++        0
++    } else {
++        ((phone_hijack_now_ms() + lease_ms) << 2) | mode as u64
++    };
++    PHONE_INPUT_LEASE.store(value, std::sync::atomic::Ordering::Release);
++}
++
++pub fn phone_input() -> PhoneInput {
++    let value = PHONE_INPUT_LEASE.load(std::sync::atomic::Ordering::Acquire);
++    if value == 0 || phone_hijack_now_ms() >= value >> 2 || !phone_context_active() {
++        return PhoneInput::Game;
++    }
++    match value & 3 {
++        2 => PhoneInput::Desktop,
++        3 => PhoneInput::DesktopCancel,
++        _ => PhoneInput::Hub,
++    }
++}
++
++/// Set once by HLE for a recognized title. GPU samples only on native phone frames.
++pub static PHONE_CLOCK: std::sync::OnceLock<Box<dyn Fn() -> Option<u32> + Send + Sync>> =
++    std::sync::OnceLock::new();
++
++pub fn phone_input_hijacked() -> bool {
++    phone_input() != PhoneInput::Game
++}
++
+ /// Temporary test directory. Never remove a pre-existing folder.
+ #[cfg(test)]
+ struct Scratch(std::path::PathBuf);
+diff --git a/crates/larp-gpu/Cargo.toml b/crates/larp-gpu/Cargo.toml
+index aeb850ae..1c6a1a62 100644
+--- a/crates/larp-gpu/Cargo.toml
++++ b/crates/larp-gpu/Cargo.toml
+@@ -16,12 +16,13 @@ tracing.workspace = true
+ larp-tracy.workspace = true
+ anyhow.workspace = true
+ smallvec = "1.16"
++larp-core.workspace = true
+ larp-formats.workspace = true
+ # Not in the workspace's Cargo.toml: that file is part of the shader cache's identity.
+ larp-overlay = { path = "../larp-overlay" }
+ larp-pipeline.workspace = true
+ larp-shader = { workspace = true, features = ["host"] }
+-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+ windows = { workspace = true, features = [
+     "Win32_Devices_Display",
+     "Win32_Graphics_Direct3D",
+diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
+index f9b80f4f..dad7cc52 100644
+--- a/crates/larp-gpu/src/barriers.rs
++++ b/crates/larp-gpu/src/barriers.rs
+@@ -133,7 +133,7 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+ pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
+ pub(crate) const LAYOUT_COMMON: u32 = 0;
+ pub(crate) const LAYOUT_GENERIC_READ: u32 = 1;
+-const LAYOUT_RENDER_TARGET: u32 = 2;
++pub(crate) const LAYOUT_RENDER_TARGET: u32 = 2;
+ pub(crate) const LAYOUT_UNORDERED_ACCESS: u32 = 3;
+ const LAYOUT_DEPTH_STENCIL_WRITE: u32 = 4;
+ const LAYOUT_DEPTH_STENCIL_READ: u32 = 5;
+@@ -245,9 +245,9 @@ pub(crate) struct Texture {
+     pub(crate) sync: [u32; 2],
+     pub(crate) access: [u32; 2],
+     pub(crate) layout: [u32; 2],
+-    resource: *mut core::ffi::c_void,
++    pub(crate) resource: *mut core::ffi::c_void,
+     pub(crate) sub: [u32; 6],
+-    flags: u32,
++    pub(crate) flags: u32,
+ }
+ 
+ /// Every subresource of a texture, as a barrier's range.
+@@ -2356,6 +2356,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
+             } else {
+                 record(&list.list7, &read.kept, &read.textures);
+             }
++            crate::phone_stream::after_title_barriers(&list.list7, &read.textures, || {
++                // note_gpu_commands flushes pending barriers before recording the copy.
++                list.note_gpu_commands(|| false);
++            });
+             #[cfg(feature = "diagnostics")]
+             recorded(list, stats::SITE_TITLE);
+         }
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 55dbd266..2c9b397c 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -1726,7 +1726,12 @@ impl Presenting {
+         };
+         let returned = Instant::now();
+         crate::reflex::present_call_end(reflex_frame);
+-        crate::host::presented(hr);
++        // Interpolated pictures neither acquire nor consume the title's phone input.
++        if matches!(shown, Shown::Generated(_)) {
++            crate::host::record_present_result(hr);
++        } else {
++            crate::host::presented(hr);
++        }
+         ATTEMPTS.fetch_add(1, Relaxed);
+         if hr.0 == 0 && matches!(shown, Shown::Generated(_)) {
+             GENERATED_PRESENTED.fetch_add(1, Relaxed);
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 3c183206..8322e946 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -23388,6 +23388,7 @@ impl Host {
+                 "swap chain: presenting to a window"
+             );
+             self.log_video_memory("right after the swap chain is made");
++            PRESENTATION_HWND.store(hwnd.0 as usize, Ordering::Release);
+             Ok(Presenter {
+                 swap_chain,
+                 width,
+@@ -23677,6 +23678,13 @@ fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
+     }
+ }
+ 
++static PRESENTATION_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++/// Active swap-chain presentation HWND (0 if not yet created).
++pub(crate) fn presentation_hwnd() -> *mut core::ffi::c_void {
++    PRESENTATION_HWND.load(Ordering::Acquire) as *mut core::ffi::c_void
++}
++
+ static LAST_PRESENT_ACCEPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+ 
+ /// Whether the preceding swap-chain `Present` plainly succeeded (`S_OK`).
+@@ -23688,6 +23696,11 @@ pub(crate) fn last_present_accepted() -> bool {
+ /// said once for each result, since a swap chain that shows nothing says
+ /// why only there.
+ pub(crate) fn presented(result: windows::core::HRESULT) {
++    crate::phone_stream::on_present(result.0 == 0);
++    record_present_result(result);
++}
++
++pub(crate) fn record_present_result(result: windows::core::HRESULT) {
+     LAST_PRESENT_ACCEPTED.store(result.0 == 0, Ordering::Relaxed);
+     record_present(result, crate::overlay::perf::presented);
+ }
+@@ -25822,6 +25835,13 @@ fn plan_group_actions(ends: &[usize]) -> impl Iterator<Item = GroupAction> + '_
+ mod group_plan_tests {
+     use super::*;
+ 
++    #[test]
++    fn phone_stream_copy_is_not_foldable_as_a_barrier_batch() {
++        for work in [GPU_EMPTY, GPU_BARRIERS, GPU_TWIN_SYNCED, GPU_COMMANDS] {
++            assert_eq!(work_after_command(work, || false), GPU_COMMANDS);
++        }
++    }
++
+     #[test]
+     fn barrier_folding_requires_shared_work_in_the_same_fence_group() {
+         let commands = || Some((GPU_COMMANDS, Repeat::default(), false));
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 57deb21b..43b10781 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -24,6 +24,7 @@ mod allocators;
+ mod askwhy;
+ mod texheap;
+ mod barriers;
++mod phone_stream;
+ mod byteviews;
+ mod cullfirst;
+ pub mod nvprofile;
+diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
+index 406490a4..4268aeb6 100644
+--- a/crates/larp-gpu/src/overlay.rs
++++ b/crates/larp-gpu/src/overlay.rs
+@@ -8,12 +8,17 @@ mod blend;
+ mod copy;
+ mod fit;
+ pub mod perf;
++pub(crate) mod phone_hud;
+ mod places;
+ 
+ pub use perf::settings_stats;
+ pub use places::{SettingsTransform, hide, settings_point, settings_point_is_current, settings_transform, show_settings};
+ pub(crate) use copy::record;
+-pub(crate) use places::{hide_alert, hide_corner, hide_top, menu_shown, show_notice, show_perf, show_progress, shown, top_shown};
++pub(crate) use phone_hud::{Band, Panel, PhoneHudLayout, Row, Span, Tone};
++pub(crate) use places::{
++    hide_alert, hide_corner, hide_phone_hud, hide_top, menu_shown, show_notice, show_perf,
++    show_phone_hud, show_progress, shown, top_shown,
++};
+ 
+ use std::sync::OnceLock;
+ use std::sync::atomic::{AtomicU32, Ordering};
+diff --git a/crates/larp-gpu/src/overlay/copy.rs b/crates/larp-gpu/src/overlay/copy.rs
+index a6c35df5..e9f459a2 100644
+--- a/crates/larp-gpu/src/overlay/copy.rs
++++ b/crates/larp-gpu/src/overlay/copy.rs
+@@ -247,7 +247,7 @@ pub(crate) fn record(
+         None
+     };
+     for place in PLACES {
+-        if menu && matches!(place, Place::Top | Place::Alert) {
++        if menu && matches!(place, Place::Top | Place::Alert | Place::PhoneHud) {
+             continue;
+         }
+         let output = Output::new(place, (width, height));
+@@ -272,7 +272,7 @@ pub(crate) fn record(
+             Place::Corner => room.reserve(output.position, panel.fit, f.Width, f.Height),
+             Place::Top => room.top_bottom = panel.fit.y + f.Height,
+             Place::Middle => batch.menu = Some(job),
+-            Place::Alert => {}
++            Place::Alert | Place::PhoneHud => {}
+         }
+         batch.panels.push((panel, first));
+     }
+diff --git a/crates/larp-gpu/src/overlay/places.rs b/crates/larp-gpu/src/overlay/places.rs
+index 857bf7b9..1a8f3df2 100644
+--- a/crates/larp-gpu/src/overlay/places.rs
++++ b/crates/larp-gpu/src/overlay/places.rs
+@@ -9,7 +9,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
+ use larp_overlay::settings::{Row, Target};
+ use larp_overlay::{Notice, PerfView, Point, SettingsView, Theme};
+ use super::copy::{self, Output, Pool, Prepared};
+-use super::fit::{self, Room};
++use super::fit::{self, Fit, Room};
++use super::phone_hud::{self, Panel, PhoneHudLayout, PhoneHudView};
+ use crate::host::Host;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -18,16 +19,18 @@ pub(super) enum Place {
+     Corner,
+     Top,
+     Alert,
++    PhoneHud,
+ }
+ 
+ // Notices avoid the panels recorded before them. F10 has the advisor's
+ // information already and must stay above the non-interactive F9 panel.
+-pub(super) const PLACES: [Place; 4] = [Place::Corner, Place::Top, Place::Alert, Place::Middle];
++pub(super) const PLACES: [Place; 5] = [Place::Corner, Place::Top, Place::Alert, Place::PhoneHud, Place::Middle];
+ 
+ enum Scene {
+     Settings(SettingsView),
+     Perf(PerfView),
+     Notice(Notice),
++    PhoneHud(PhoneHudView),
+ }
+ 
+ struct Slot {
+@@ -50,7 +53,7 @@ struct Drawn {
+     panel: Option<Arc<Prepared>>,
+ }
+ 
+-static SLOTS: [Mutex<Option<Slot>>; 4] = [const { Mutex::new(None) }; 4];
++static SLOTS: [Mutex<Option<Slot>>; 5] = [const { Mutex::new(None) }; 5];
+ static SHOWN: AtomicU32 = AtomicU32::new(0);
+ 
+ impl Place {
+@@ -95,7 +98,7 @@ impl Place {
+     pub(super) fn panel(self, host: &Host, output: Output, room: Room) -> Option<(Arc<Prepared>, Arc<Job>)> {
+         let mut guard = self.slot();
+         let slot = guard.as_mut()?;
+-        let room = if matches!(self, Self::Top | Self::Alert) { room } else { Room::default() };
++        let room = if matches!(self, Self::Top | Self::Alert | Self::PhoneHud) { room } else { Room::default() };
+         if let Some(job) = slot.request(output, room) {
+             if matches!(self, Self::Middle | Self::Corner) && let Some(worker) = worker() {
+                 // A full channel already guarantees a scan of both slots.
+@@ -137,7 +140,7 @@ impl Slot {
+             if current(&drawn.job) && Arc::ptr_eq(&self.scene, &drawn.job.scene) {
+                 return None;
+             }
+-            if !compatible(&drawn.job) || matches!(&*self.scene, Scene::Notice(_)) {
++            if !compatible(&drawn.job) || matches!(&*self.scene, Scene::Notice(_) | Scene::PhoneHud(_)) {
+                 self.drawn = None;
+                 self.presented = None;
+             }
+@@ -174,10 +177,32 @@ impl Job {
+     /// A failure to fit or a caught panic is cached. Transient failures retry next present.
+     fn draw(&self, host: &Host) -> Result<Option<Arc<Prepared>>, ()> {
+         let size = self.output.size;
++        if let Scene::PhoneHud(view) = &*self.scene {
++            if size.0 == 0 || size.1 == 0 {
++                return Ok(None);
++            }
++            let base = (size.1 as f32 / 1080.0).clamp(0.5, 3.0);
++            let scale = (base * (f32::from(view.layout.scale_pct.clamp(50, 250)) / 100.0)).clamp(0.45, 4.0);
++            let Some(picture) = phone_hud::raster_phone_capsule(&view.panel, scale, view.layout.accent_rgb) else {
++                return Ok(None);
++            };
++            if picture.width > size.0 || picture.height > size.1 {
++                return Ok(None);
++            }
++            let (x, y) = phone_hud::phone_hud_place(
++                (picture.width, picture.height),
++                size,
++                view.layout,
++                self.room.top_bottom,
++            );
++            let fit = Fit { x, y, scale: 1.0, most: picture.width as f32 };
++            return copy::prepare(host, &self.pool, self.output, &picture, fit).map(Some).ok_or(());
++        }
+         let fit = match &*self.scene {
+             Scene::Settings(_) => fit::settings(size, self.output.percent),
+             Scene::Perf(view) => fit::corner(size, view.size(), self.output.percent, self.output.position),
+             Scene::Notice(view) => fit::notice(size, self.room, view),
++            Scene::PhoneHud(_) => unreachable!(),
+         };
+         let Some(fit) = fit else { return Ok(None) };
+         static THEME: OnceLock<Theme> = OnceLock::new();
+@@ -187,6 +212,7 @@ impl Job {
+             Scene::Settings(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
+             Scene::Perf(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
+             Scene::Notice(view) => view.draw_with_opacity(theme, fit.scale, fit.most, self.output.opacity),
++            Scene::PhoneHud(_) => unreachable!(),
+         };
+         copy::prepare(host, &self.pool, self.output, &picture, fit).map(Some).ok_or(())
+     }
+@@ -315,6 +341,16 @@ pub(crate) fn hide_alert() {
+     Place::Alert.hide();
+ }
+ 
++/// Shows the single-line Vice Phone HUD capsule (lyrics / notification) with live anchor + offset + scale.
++pub(crate) fn show_phone_hud(panel: Panel, layout: PhoneHudLayout) {
++    Place::PhoneHud.show(Scene::PhoneHud(PhoneHudView { panel, layout }));
++}
++
++/// Hides the Vice Phone HUD capsule.
++pub(crate) fn hide_phone_hud() {
++    Place::PhoneHud.hide();
++}
++
+ /// The progress card is at the top of the picture.
+ pub(crate) fn top_shown() -> bool {
+     SHOWN.load(Ordering::Acquire) & (1 << Place::Top as u32) != 0
+@@ -325,6 +361,7 @@ pub(crate) fn menu_shown() -> bool {
+ }
+ 
+ pub(crate) fn shown() -> bool {
++    crate::phone_stream::poll_hud_overlay();
+     SHOWN.load(Ordering::Acquire) != 0
+ }
+ 
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index 9867b5bf..f2f0396c 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -1447,6 +1447,8 @@ extern "system" fn present(
+     // met at a present" (each wait passed so, the first 16) and "a queue
+     // still held a submission at a present" (once).
+     release_held(true, Releaser::Present);
++    // Exactly one boundary per title frame, even when no phone barriers were recorded.
++    crate::phone_stream::end_title_frame();
+     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+     let total_draws = crate::draw::drawn();
+     if frame.is_power_of_two() {
+@@ -1517,11 +1519,18 @@ extern "system" fn present(
+             let reflex = crate::reflex::present_prepare();
+             let shown = host.present(&texture, &over, frame);
+             crate::reflex::present_finish(reflex);
++            if shown.is_none() {
++                crate::phone_stream::on_present(false);
++            }
+             #[cfg(feature = "diagnostics")]
+             blinks(frame, resource, shown, total_draws);
+             #[cfg(not(feature = "diagnostics"))]
+             let _ = shown;
++        } else {
++            crate::phone_stream::on_present(false);
+         }
++    } else {
++        crate::phone_stream::on_present(false);
+     }
+     // Diagnostics: the pass recorder's frame, triggers and saves.
+     #[cfg(feature = "diagnostics")]
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index bb2f72c3..21ac5bf3 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -91,6 +91,20 @@ const PAD: usize = 0;
+ const KEYBOARD: usize = 1;
+ const DEVICES: usize = 2;
+ 
++pub mod phone_context;
++mod phone_input;
++use phone_input::{PhoneFilter, is_phone_hijack_vk, phone_pad_mask};
++#[cfg(test)]
++use phone_input::PHONE_HIJACK_PAD_MASK;
++
++fn finish_phone_pad(pad: &mut PadState, mode: larp_core::PhoneInput) {
++    pad.buttons &= !phone_pad_mask(mode);
++    // Synthesize only on the new sample, never rewrite previous readings.
++    if mode == larp_core::PhoneInput::DesktopCancel {
++        pad.buttons |= B;
++    }
++}
++
+ /// Readings kept per device for next/previous lookups.
+ const HISTORY: usize = 32;
+ const POLL: Duration = Duration::from_millis(8);
+@@ -229,6 +243,10 @@ pub fn shutdown() {
+ 
+ pub(crate) fn note_input(input: LastInput) {
+     LAST_INPUT.store(input.code(), Ordering::Relaxed);
++    larp_core::set_phone_last_input_kind(match input {
++        LastInput::KeyboardMouse => 1,
++        LastInput::Pad | LastInput::PlayStationPad => 2,
++    });
+ }
+ 
+ /// The kind of device the player used last; `None` until any input is seen.
+@@ -2220,6 +2238,7 @@ pub struct Hub {
+     /// Apart from the state: XInput can be slow, and the title reads
+     /// readings every frame.
+     source: Mutex<Box<dyn Source>>,
++    phone_filter: Mutex<PhoneFilter>,
+     /// Sets motor speeds on the host; taken by the rumble thread alone.
+     rumbler: Mutex<Rumbler>,
+     motor_targets: Mutex<Vec<MotorTarget>>,
+@@ -2259,6 +2278,7 @@ impl Hub {
+             motor_targets: Mutex::new(Vec::new()),
+             rumble: AtomicU64::new(0),
+             source: Mutex::new(source),
++            phone_filter: Mutex::new(PhoneFilter::default()),
+             state: Mutex::new(State {
+                 aircraft_pad: Default::default(),
+                 slots: Default::default(),
+@@ -2391,6 +2411,11 @@ impl Hub {
+         stats::host_pads(&pads, now());
+         #[cfg(feature = "diagnostics")]
+         let keys = record_keys(keys);
++        let phone = larp_core::phone_input();
++        let mut keys = keys;
++        lock(&self.phone_filter).sample(&mut pads, hid.as_mut().map(|(_, pad)| pad), &mut keys,
++            phone, larp_core::phone_toggle_reserved());
++        let hid_ps_pad = hid.map(|(_, pad)| pad);
+         let host_pad = joined_input(mode, &pads, hid_ps_pad);
+         let back = if host_pad.buttons & B != 0 {
+             menu_back(&pads, host_ids, hid, physical_zero, script_b)
+@@ -2434,7 +2459,7 @@ impl Hub {
+             larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
+             pad
+         });
+-        let events = state.poll(&self.devices, pad, pad_pressed, keys);
++        let events = state.poll(&self.devices, pad, pad_pressed, keys, phone);
+         drop(state);
+         if was_open != mnk::menu_open() {
+             // The look has now released or reclaimed the mouse, even if it hasn't moved.
+@@ -2488,6 +2513,7 @@ impl State {
+         pad: Option<PadState>,
+         pad_pressed: bool,
+         keys: Vec<KeyState>,
++        phone: larp_core::PhoneInput,
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+@@ -2519,7 +2545,11 @@ impl State {
+         };
+         menumouse::on_keys(&keys, previous, crate::mouselook::ui_mode);
+         let typed = self.taps.poll(typed, retain_taps, now);
+-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
++        let mut combined = with_keys(pad, &typed);
++        if !holding {
++            finish_phone_pad(&mut combined, phone);
++        }
++        self.update(devices, PAD, Some(Value::Pad(combined)), now, &mut events);
+         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+         events
+     }
+@@ -3146,7 +3176,13 @@ extern "system" fn reading_device(this: *const Reading, out: *mut *const Device)
+ }
+ extern "system" fn key_count(this: *const Reading) -> u32 {
+     match &reading(this).value {
+-        Value::Keys(keys) => keys.len() as u32,
++        Value::Keys(keys) => {
++            if larp_core::phone_input_hijacked() {
++                keys.iter().filter(|k| !is_phone_hijack_vk(k.virtual_key)).count() as u32
++            } else {
++                keys.len() as u32
++            }
++        }
+         Value::Pad(_) => 0,
+     }
+ }
+@@ -3157,6 +3193,18 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+     if out.is_null() {
+         return 0;
+     }
++    if larp_core::phone_input_hijacked() {
++        let mut written = 0usize;
++        for k in keys.iter().filter(|k| !is_phone_hijack_vk(k.virtual_key)) {
++            if written >= count as usize {
++                break;
++            }
++            // SAFETY: the title passes room for `count` keys.
++            unsafe { out.add(written).write(*k) };
++            written += 1;
++        }
++        return written as u32;
++    }
+     let n = keys.len().min(count as usize);
+     // SAFETY: the title passes room for `count` keys.
+     unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), out, n) };
+@@ -3165,8 +3213,11 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
+ extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bool {
+     match &reading(this).value {
+         Value::Pad(state) if !out.is_null() => {
++            let mode = larp_core::phone_input();
++            let mut filtered = *state;
++            filtered.buttons &= !phone_pad_mask(mode);
+             // SAFETY: checked non-null.
+-            unsafe { out.write(*state) };
++            unsafe { out.write(filtered) };
+             true
+         }
+         _ => false,
+@@ -3495,3 +3546,126 @@ mod sdl_switch_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod phone_hub_input_tests {
++    use super::*;
++
++    fn filter_phone_hub_input(pad: &mut PadState, keys: &mut Vec<KeyState>) {
++        let mode = larp_core::phone_input();
++        PhoneFilter::default().sample(&mut [None; PADS], Some(pad), keys, mode, false);
++        finish_phone_pad(pad, mode);
++    }
++
++    fn mk_key(vk: u8) -> KeyState {
++        KeyState { virtual_key: vk, ..Default::default() }
++    }
++
++    fn reset_phone_state() {
++        larp_core::set_phone_context(false);
++        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
++    }
++
++    static PHONE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
++
++    #[test]
++    fn phone_hijack_masks_only_11_keys_and_preserves_triggers_sticks_and_wasd() {
++        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        reset_phone_state();
++        larp_core::set_phone_context(true);
++        larp_core::set_phone_input(larp_core::PhoneInput::Hub, 1_000);
++
++        let mut pad = PadState {
++            buttons: A
++                | B
++                | X
++                | Y
++                | UP
++                | DOWN
++                | LEFT
++                | RIGHT
++                | LEFT_SHOULDER
++                | RIGHT_SHOULDER
++                | RIGHT_STICK
++                | MENU
++                | VIEW,
++            left_trigger: 0.75,
++            right_trigger: 0.9,
++            left_x: -0.6,
++            left_y: 0.4,
++            right_x: 0.25,
++            right_y: -0.8,
++        };
++        let mut keys = vec![
++            mk_key(b'W'),
++            mk_key(b'A'),
++            mk_key(0x1B), // Esc
++            mk_key(0x26), // Up
++            mk_key(0x0D), // Enter
++            mk_key(0x08), // Backspace
++            mk_key(b'R'),
++            mk_key(b'F'),
++            mk_key(b'Q'),
++            mk_key(b'E'),
++            mk_key(b'C'),
++        ];
++
++        filter_phone_hub_input(&mut pad, &mut keys);
++
++        assert_eq!(pad.buttons, MENU | VIEW);
++        assert_eq!(pad.left_trigger, 0.75);
++        assert_eq!(pad.right_trigger, 0.9);
++        assert_eq!((pad.left_x, pad.left_y, pad.right_x, pad.right_y), (-0.6, 0.4, 0.25, -0.8));
++
++        let remaining: Vec<u8> = keys.into_iter().map(|k| k.virtual_key).collect();
++        assert_eq!(remaining, vec![b'W', b'A', 0x1B]);
++        reset_phone_state();
++    }
++
++    #[test]
++    fn phone_hijack_desktop_returns_only_back_to_the_game() {
++        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        larp_core::set_phone_context(true);
++        for mode in [larp_core::PhoneInput::Desktop, larp_core::PhoneInput::DesktopCancel] {
++            larp_core::set_phone_input(mode, 1000);
++            let mut pad = PadState { buttons: PHONE_HIJACK_PAD_MASK, ..Default::default() };
++            let mut keys = vec![mk_key(0x08), mk_key(b'C')];
++            filter_phone_hub_input(&mut pad, &mut keys);
++            assert_eq!(pad.buttons, B);
++            assert!(keys.is_empty());
++        }
++        // DesktopCancel also synthesizes B when pad had no buttons held (PC Backspace/RMB close).
++        larp_core::set_phone_input(larp_core::PhoneInput::DesktopCancel, 1000);
++        let mut empty_pad = PadState::default();
++        let mut keys = vec![mk_key(0x08)];
++        filter_phone_hub_input(&mut empty_pad, &mut keys);
++        assert_eq!(empty_pad.buttons, B);
++        reset_phone_state();
++    }
++
++    #[test]
++    fn phone_hijack_context_exit_releases_toggle_and_keys_before_next_present() {
++        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        larp_core::set_phone_context(true);
++        larp_core::reserve_phone_toggle(true);
++        larp_core::set_phone_input(larp_core::PhoneInput::Hub, 1_000);
++        assert!(larp_core::phone_toggle_reserved() && larp_core::phone_input_hijacked());
++        larp_core::set_phone_context(false);
++        assert!(!larp_core::phone_toggle_reserved() && !larp_core::phone_input_hijacked());
++        larp_core::set_phone_context(true);
++        assert!(!larp_core::phone_toggle_reserved() && !larp_core::phone_input_hijacked());
++        reset_phone_state();
++    }
++
++    #[test]
++    fn phone_hijack_never_preempts_entry_before_presentation() {
++        let _guard = PHONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        reset_phone_state();
++        let mut pad = PadState { buttons: RIGHT_STICK | A, ..Default::default() };
++        let mut keys = vec![mk_key(b'C'), mk_key(0x0D)];
++        filter_phone_hub_input(&mut pad, &mut keys);
++        assert_eq!(pad.buttons, RIGHT_STICK | A);
++        assert_eq!(keys.len(), 2);
++        assert!(!larp_core::phone_input_hijacked());
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput/mnk.rs b/crates/larp-hle/src/modules/gameinput/mnk.rs
+index 6b78102b..bc5b3e3d 100644
+--- a/crates/larp-hle/src/modules/gameinput/mnk.rs
++++ b/crates/larp-hle/src/modules/gameinput/mnk.rs
+@@ -185,9 +185,12 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
+     let Some((vk, held)) = button_message(message, wparam) else {
+         return false;
+     };
+-    if held && (MENU_OPEN.load(Relaxed) || larp_gpu::pipeline::holding_input()) {
++    if held && (MENU_OPEN.load(Relaxed) || larp_gpu::pipeline::holding_input() || larp_core::phone_input_hijacked()) {
+         // The menu or hold may end before the next poll sees this press.
+         SWALLOWED.fetch_or(1 << vk, Relaxed);
++        if larp_core::phone_input_hijacked() {
++            super::note_input(super::LastInput::KeyboardMouse);
++        }
+         return true;
+     }
+     LATCHED.note(vk, held, super::now());
+@@ -303,6 +306,11 @@ fn clear_wheel_inputs() {
+ /// and keyboard is on, the window has the focus and F10 is closed.
+ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
+     if enabled() && !MENU_OPEN.load(Relaxed) && unsafe { wm::GetForegroundWindow() } == hwnd {
++        if larp_core::phone_input_hijacked() {
++            super::note_input(super::LastInput::KeyboardMouse);
++            larp_core::record_phone_wheel(delta);
++            return;
++        }
+         wheel().scroll(delta);
+         crate::native_actions::note_wheel(delta);
+     }
+@@ -341,7 +349,7 @@ pub(crate) fn mouse_button_held(vk: u8, presses: u32) -> bool {
+     if !is_mouse_button(vk) || MENU_OPEN.load(Relaxed) || crate::mouselook::ui_mode() != UiMode::None {
+         return false;
+     }
+-    if larp_gpu::pipeline::holding_input() || ignored_buttons() & (1 << vk) != 0 {
++    if larp_gpu::pipeline::holding_input() || larp_core::phone_input_hijacked() || ignored_buttons() & (1 << vk) != 0 {
+         return false;
+     }
+     (presses | LATCHED.bits.load(Relaxed)) & (1 << vk) != 0 || os_button_down(vk)
+@@ -3010,9 +3018,10 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
+         SWALLOWED.store(held_buttons, Relaxed);
+         forget_buttons();
+     }
+-    // A button pressed while the title is held for its pipelines does
+-    // nothing until let go, so one held as the hold ends presses nothing.
+-    if larp_gpu::pipeline::holding_input() {
++    // A button pressed while the title is held for its pipelines or Vice Phone
++    // owns input does nothing until let go, so one held as the hold ends presses nothing.
++    let phone_hijacked = larp_core::phone_input_hijacked();
++    if larp_gpu::pipeline::holding_input() || phone_hijacked {
+         SWALLOWED.fetch_or(held_buttons, Relaxed);
+         forget_buttons();
+     }
+@@ -3027,7 +3036,7 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
+     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
+     let wheel_key = wheel().poll(ms);
+     let held = |vk: u8| match vk {
+-        _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
++        _ if (ui != UiMode::None || phone_hijacked) && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
+         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
+         _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && mouse_buttons & (1 << vk) != 0,
+         _ => key_held(keys, vk),
+diff --git a/crates/larp-hle/src/modules/kernel.rs b/crates/larp-hle/src/modules/kernel.rs
+index 76a742d4..cbd9e8a9 100644
+--- a/crates/larp-hle/src/modules/kernel.rs
++++ b/crates/larp-hle/src/modules/kernel.rs
+@@ -542,16 +542,24 @@ fn write_locale_wide(locale: &str, out: *mut u16, cap: i32) -> i32 {
+ /// in-game text/subtitle language. Overrides with `LARP_GAME_LANGUAGE` when set.
+ pub extern "system" fn GetUserDefaultLocaleName(out: *mut u16, cap: i32) -> i32 {
+     if let Some(locale) = game_language_override() {
++        larp_core::i18n::set_language(locale);
+         let written = write_locale_wide(locale, out, cap);
+         if written == 0 {
+             host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+         }
+         return written;
+     }
+-    host!(
++    let written = host!(
+         "kernelbase.dll",
+         "GetUserDefaultLocaleName": extern "system" fn(*mut u16, i32) -> i32
+-    )(out, cap)
++    )(out, cap);
++    if written > 1 && !out.is_null() {
++        // SAFETY: `GetUserDefaultLocaleName` wrote `written` UTF-16 code units including NUL.
++        let slice = unsafe { std::slice::from_raw_parts(out, (written as usize).saturating_sub(1)) };
++        let sys_locale = String::from_utf16_lossy(slice);
++        larp_core::i18n::set_language(&sys_locale);
++    }
++    written
+ }
+ 
+ pub(crate) fn module() -> HleModule {
+diff --git a/crates/larp-hle/src/native_actions.rs b/crates/larp-hle/src/native_actions.rs
+index 4c9cfe2b..a7d07294 100644
+--- a/crates/larp-hle/src/native_actions.rs
++++ b/crates/larp-hle/src/native_actions.rs
+@@ -675,7 +675,69 @@ pub(crate) fn aircraft_yaw_bound() -> bool {
+ /// Installs the surgical native-action and active-context hook when `mnk` is active
+ /// and the loaded image matches retail build `1.0.2.1` (`b99f876b`). Call before the
+ /// title starts running.
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct PhoneClock {
++    weekday: i32,
++    day: i32,
++    month: i32,
++    year: i32,
++    hour: i32,
++    minute: i32,
++    second: i32,
++    ms: i32,
++}
++
++const _: () = assert!(std::mem::size_of::<PhoneClock>() == 32);
++
++#[cfg(windows)]
++fn copy_phone_clock(addr: usize, out: &mut [u8]) -> bool {
++    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
++    use windows_sys::Win32::System::Threading::GetCurrentProcess;
++    if addr == 0 || out.is_empty() || addr.checked_add(out.len()).is_none() {
++        return false;
++    }
++    let mut read = 0usize;
++    // SAFETY: `ReadProcessMemory` safely validates readability inside the current process.
++    let ok = unsafe {
++        ReadProcessMemory(GetCurrentProcess(), addr as *const _, out.as_mut_ptr().cast(), out.len(), &mut read)
++    };
++    ok != 0 && read == out.len()
++}
++
++#[cfg(not(windows))]
++fn copy_phone_clock(_addr: usize, _out: &mut [u8]) -> bool {
++    false
++}
++
++fn phone_clock_valid(c: &PhoneClock) -> bool {
++    (0..12).contains(&c.month)
++        && (1..=31).contains(&c.day)
++        && (1970..=2600).contains(&c.year)
++        && (0..24).contains(&c.hour)
++        && (0..60).contains(&c.minute)
++        && (0..60).contains(&c.second)
++}
++
++fn phone_clock_minutes(addr: usize) -> Option<u32> {
++    let mut bytes = [0u8; std::mem::size_of::<PhoneClock>()];
++    if !copy_phone_clock(addr, &mut bytes) {
++        return None;
++    }
++    // SAFETY: `repr(C)` with eight `i32` fields; every bit pattern is valid.
++    let clock = unsafe { std::mem::transmute::<[u8; 32], PhoneClock>(bytes) };
++    phone_clock_valid(&clock).then(|| (clock.hour * 60 + clock.minute) as u32)
++}
++
++fn install_phone_clock(blake3_hex: &str, base: usize) {
++    if let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.weather) {
++        let addr = base.wrapping_add(w.globals.clock);
++        let _ = larp_core::PHONE_CLOCK.set(Box::new(move || phone_clock_minutes(addr)));
++    }
++}
++
+ pub fn install_for(blake3_hex: &str, base: usize) {
++    install_phone_clock(blake3_hex, base);
+     let Some(cfg) = mnk::native_action_settings() else {
+         return;
+     };
+@@ -2789,4 +2851,18 @@ mod tests {
+         assert_eq!(StickContext::resolve(Minigame as u8, || unreachable!()), Minigame);
+         assert_eq!(StickContext::resolve(Idle as u8, || unreachable!()), Idle);
+     }
++
++    #[cfg(windows)]
++    #[test]
++    fn phone_clock_reads_title_minutes() {
++        let mk = |year, month, day, hour, minute| PhoneClock {
++            weekday: 0, day, month, year, hour, minute, second: 0, ms: 0,
++        };
++        let read = |c: &PhoneClock| phone_clock_minutes(std::ptr::from_ref(c) as usize);
++        assert_eq!(read(&mk(2026, 0, 1, 23, 59)), Some(1439));
++        assert_eq!(read(&mk(2026, 0, 2, 0, 0)), Some(0));
++        assert_eq!(read(&mk(2026, 0, 2, 24, 0)), None);
++        assert_eq!(read(&PhoneClock::default()), None);
++        assert_eq!(phone_clock_minutes(0), None);
++    }
+ }

@@ -16,12 +16,21 @@
     "crates/larp-hle/src/modules/gameinput.rs",
     "crates/larp-hle/src/modules/gameinput/actions.rs",
     "crates/larp-hle/src/modules/gameinput/mouse.rs",
-    "crates/larp-hle/src/weather.rs"
+    "crates/larp-hle/src/weather.rs",
+    "apps/larp/src/run.rs"
   ],
   "added_files": [
     {
       "src": "phone_stream.rs",
       "dst": "crates/larp-gpu/src/phone_stream.rs"
+    },
+    {
+      "src": "phone_input.rs",
+      "dst": "crates/larp-hle/src/modules/gameinput/phone_input.rs"
+    },
+    {
+      "src": "phone_context.rs",
+      "dst": "crates/larp-hle/src/modules/gameinput/phone_context.rs"
     }
   ]
 }

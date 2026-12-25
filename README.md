@@ -6,7 +6,9 @@
 
 ## English
 
-WebView2-unified in-game smartphone OS, native zero-console GUI Launcher (`Launcher.exe`), and **Vice Phone App** (`.lpa`) ecosystem for **GTA VI (`larp`)**.
+WebView2-unified in-game smartphone OS, native zero-console GUI Launcher (`Launcher.exe`), and **Vice Phone App** (`.lpa`) ecosystem for **GTA VI (`larp` & `VODKA`)**.
+
+When both backends are installed, the launcher defaults to VODKA and remembers an explicit choice of LarpCity. Each backend keeps its own saves and cache. Both share Vice Phone, its apps and input handling.
 
 - **Unified Leonida / GTA VI UI**: `Launcher.exe`, Phone OS (3×4 multi-page desktop, 2-Tab Music player with `.lrc`/embedded lyrics & loudness normalization, 3-Tab Settings), built-in Desktop Manager (`http://manager.larpphone.local/`), and native single-line in-game HUD Overlay (lyrics + App notifications, 6 anchors + pixel offset + scale).
 - **Game clock**: Home, Music, Settings and the app loading screen follow the in-game time on game build 1.0.2.1. Standalone mode (`--always-open`) or an unavailable game clock uses Windows local time.
@@ -52,10 +54,22 @@ While Vice Phone is active, **only** the phone bindings below are hijacked from 
 | Left / Right Shoulder (Tabs / GBA L & R) | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | Yes (`lb` / `rb`) |
 
 ### Quick Start
-- **Portable Bundle (Recommended)**: Download `vice-phone-bundle-*.zip` from [Releases](https://github.com/bramblex/vice-phone/releases), extract anywhere, and double-click **`Launcher.exe`**. Browse & install `.lpa` apps from [bramblex/vice-phone-apps](https://github.com/bramblex/vice-phone-apps/releases) inside the Manager window.
-- **Build from Source** (patch-based, no `larp` fork required):
+### Windows x64 downloads
+
+[Website](https://bramblex.github.io/vice-phone/) · [VODKA release notes](https://github.com/bramblex/vice-phone/releases/tag/vodka-v0.9.1-v1.0.0-alpha.4) · [App catalog Alpha 2](https://github.com/bramblex/vice-phone-apps/releases/tag/v1.0.0-alpha.2)
+
+- [VODKA v0.9.1 · Alpha 4 ZIP](https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.zip) · [SHA-256](https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.sha256.txt)
+- [LarpCity v1.4-rc.3 · Alpha 3 ZIP](https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.zip) · [SHA-256](https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.sha256.txt)
+
+Alpha 4 ships for VODKA only. Extract each backend to its own empty folder and back up saves before upgrading. Run `Launcher.exe`, select your own game directory and start with Series S. Install apps in Manager.
+
+This build changes GPU command batching and input handling. The fix for input capture while lying in bed with no visible phone still needs in-game verification.
+
+- **Build from Source** (patch-based, no `larp`/`VODKA` fork required; shares a single `phone_stream.rs` across both `larp-patch/` and `vodka-patch/`):
   ```powershell
+  # Build patched LarpCity (larp.exe) and/or VODKA (vodka.exe)
   .\larp-patch\apply-and-build.ps1 -Test
+  .\vodka-patch\apply-and-build.ps1 -Test
   cargo test --workspace
   cargo build --release --workspace
   .\target\release\Launcher.exe
@@ -65,7 +79,9 @@ While Vice Phone is active, **only** the phone bindings below are hijacked from 
 
 ## 简体中文
 
-面向 **GTA VI (`larp`)** 的统一 WebView2 游戏内手机系统、零黑框原生启动器（`Launcher.exe`）与 **Vice Phone App**（`.lpa`）应用生态。
+面向 **GTA VI (`larp` 与 `VODKA`)** 的统一 WebView2 游戏内手机系统、零黑框原生启动器（`Launcher.exe`）与 **Vice Phone App**（`.lpa`）应用生态。
+
+同时安装两个后端时，启动器默认使用 VODKA，也会记住你手动选择的 LarpCity。两个后端分别保留存档和缓存，共用 Vice Phone、应用和按键处理逻辑。
 
 - **三端统一 Leonida / GTA VI 视觉**：`Launcher.exe`、手机 OS（3×4 多页桌面、内置双 Tab 音乐与 `.lrc`/音频内嵌歌词及自适应响度均衡、3 Tab 系统设置）、独立桌面管理窗（`http://manager.larpphone.local/`）与 `larp` 原生单行胶囊 Overlay（歌词 + App 通知，6 锚点 + 像素偏移 + 缩放）。
 - **游戏时钟**：游戏版本 1.0.2.1 下，手机桌面、音乐、设置和应用加载页同步游戏内时间。独立运行（`--always-open`）或无法读取游戏时钟时显示 Windows 本地时间。
@@ -97,10 +113,22 @@ While Vice Phone is active, **only** the phone bindings below are hijacked from 
 | 左 / 右肩键（切页 / GBA L & R） | `LB` / `RB` | `Q` / `E` / `Mouse4` / `Mouse5` | 是（`lb` / `rb`） |
 
 ### 快速上手
-- **绿色整合包（推荐）**：从 [Releases](https://github.com/bramblex/vice-phone/releases) 下载 `vice-phone-bundle-*.zip`，解压后直接双击根目录 **`Launcher.exe`**；在管理窗口中即可从 [bramblex/vice-phone-apps](https://github.com/bramblex/vice-phone-apps/releases) 一键安装 `.lpa` 应用。
-- **源码编译**（基于 `larp-patch/`，无需维护私有 `larp` fork）：
+### Windows x64 下载
+
+[官网](https://bramblex.github.io/vice-phone/) · [VODKA 发布说明](https://github.com/bramblex/vice-phone/releases/tag/vodka-v0.9.1-v1.0.0-alpha.4) · [应用商店 Alpha 2](https://github.com/bramblex/vice-phone-apps/releases/tag/v1.0.0-alpha.2)
+
+- [VODKA v0.9.1 · Alpha 4 ZIP](https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.zip) · [SHA-256](https://github.com/bramblex/vice-phone/releases/download/vodka-v0.9.1-v1.0.0-alpha.4/vice-phone-bundle-vodka-v0.9.1-v1.0.0-alpha.4.sha256.txt)
+- [LarpCity v1.4-rc.3 · Alpha 3 ZIP](https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.zip) · [SHA-256](https://github.com/bramblex/vice-phone/releases/download/larp-v1.4-rc.3-v1.0.0-alpha.3/larp-phone-bundle-larp-v1.4-rc.3-v1.0.0-alpha.3.sha256.txt)
+
+Alpha 4 仅发布 VODKA。请将两个整合包解压到不同的空目录，升级前备份存档。双击 `Launcher.exe`，选择自备的游戏目录，建议先用 Series S。应用可在管理窗口安装。
+
+本版调整了 GPU 命令合并和按键接管逻辑。躺床时手机未显示却接管按键的问题仍待游戏内复测。
+
+- **源码编译**（基于 `larp-patch/` 与 `vodka-patch/`，共享同一份 `phone_stream.rs`，无需维护私有 fork）：
   ```powershell
+  # 按需编译补丁版 LarpCity (larp.exe) 与/或 VODKA (vodka.exe)
   .\larp-patch\apply-and-build.ps1 -Test
+  .\vodka-patch\apply-and-build.ps1 -Test
   cargo test --workspace
   cargo build --release --workspace
   .\target\release\Launcher.exe

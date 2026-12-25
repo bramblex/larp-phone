@@ -72,6 +72,7 @@ pub enum InputMode {
 
 pub struct InputPoller {
     prev_mask: u32,
+    retry_pad: [Option<Instant>; 4],
     kbm_back: bool,
     repeat_due: HashMap<u32, Instant>,
     hold_down_since: Option<Instant>,
@@ -89,6 +90,7 @@ impl InputPoller {
     pub fn new(always_allow_keyboard: bool, game_pid: Option<u32>) -> Self {
         Self {
             prev_mask: 0,
+            retry_pad: [None; 4],
             kbm_back: false,
             repeat_due: HashMap::new(),
             hold_down_since: None,
@@ -144,6 +146,17 @@ impl InputPoller {
         let span = HOLD_BACK_THRESHOLD.saturating_sub(HOLD_BACK_SHOW_DELAY).as_secs_f32();
         let prog = elapsed.saturating_sub(HOLD_BACK_SHOW_DELAY).as_secs_f32() / span.max(0.05);
         Some(prog.clamp(0.0, 1.0))
+    }
+
+    // The toggle belongs to the phone session, not an individual presented frame.
+    pub fn route_actions(&mut self, actions: Vec<InputAction>, interactive: bool) -> Vec<InputAction> {
+        if interactive {
+            return actions;
+        }
+        self.repeat_due.clear();
+        actions.into_iter().filter(|a| matches!(a,
+            InputAction::ExitToNative | InputAction::ForceExitApp
+        )).collect()
     }
 
     pub fn reset_hold(&mut self) {
@@ -203,7 +216,7 @@ impl InputPoller {
             return Vec::new();
         }
 
-        let (pad_mask, pad_analog, kbm_mask) = self.sample_hardware(mode);
+        let (pad_mask, pad_analog, kbm_mask) = self.sample_hardware(mode, now);
         self.kbm_back = kbm_mask & BIT_BACK != 0;
         let mut actions = Vec::new();
 
@@ -388,14 +401,19 @@ impl InputPoller {
         actions
     }
 
-    fn sample_hardware(&mut self, mode: InputMode) -> (u32, bool, u32) {
+    fn sample_hardware(&mut self, mode: InputMode, now: Instant) -> (u32, bool, u32) {
         let mut pad_mask = 0u32;
         let mut pad_analog = false;
 
         // 1. XInput pads (slots 0..4)
         let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
         for slot in 0..4u32 {
+            // Disconnected XInput slots can stall a poll during device discovery.
+            let retry = &mut self.retry_pad[slot as usize];
+            if retry.is_some_and(|deadline| now < deadline) { continue; }
             let res = unsafe { XInputGetState(slot, &mut state) };
+            *retry = (res == 1167 /* ERROR_DEVICE_NOT_CONNECTED */)
+                .then_some(now + Duration::from_millis(500));
             if res == 0 {
                 let g = state.Gamepad;
                 let b = g.wButtons;
@@ -467,8 +485,8 @@ impl InputPoller {
         if let Some(target_pid) = self.game_pid {
             return fg_pid == target_pid;
         }
-        // Fallback: allow if foreground window belongs to a `larp.exe` process
-        is_pid_larp(fg_pid)
+        // Fallback: allow if foreground window belongs to a supported host process (`larp.exe` / `vodka.exe`)
+        is_pid_game_host(fg_pid)
     }
 }
 
@@ -476,7 +494,7 @@ fn key_down(vk: i32) -> bool {
     (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
 }
 
-fn is_pid_larp(pid: u32) -> bool {
+fn is_pid_game_host(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -496,12 +514,43 @@ fn is_pid_larp(pid: u32) -> bool {
         return false;
     }
     let path = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
-    path.ends_with("\\larp.exe") || path.ends_with("/larp.exe")
+    is_supported_game_exe_path(&path)
+}
+
+fn is_supported_game_exe_path(path_lower: &str) -> bool {
+    path_lower.ends_with("\\larp.exe")
+        || path_lower.ends_with("/larp.exe")
+        || path_lower.ends_with("\\vodka.exe")
+        || path_lower.ends_with("/vodka.exe")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r3_survives_gaps_without_forwarding_hidden_app_keys() {
+        for mode in [InputMode::HubHome, InputMode::AppActive] {
+            for gap in 0..3 {
+                let mut p = InputPoller::new(true, None);
+                let t = Instant::now();
+                let mut seen = Vec::new();
+                for (i, mask) in [BIT_R3, BIT_R3, 0, 0].into_iter().enumerate() {
+                    let actions = p.process_mask(mode, mask, t + Duration::from_millis(i as u64 * 30));
+                    seen.extend(p.route_actions(actions, i != gap));
+                }
+                assert_eq!(seen, [InputAction::ExitToNative], "{mode:?} gap {gap}");
+            }
+        }
+        let mut p = InputPoller::new(true, None);
+        let t = Instant::now();
+        let keys = p.process_mask(InputMode::AppActive, BIT_CONFIRM, t);
+        assert!(p.route_actions(keys, false).is_empty());
+        p.process_mask(InputMode::AppActive, BIT_R3, t);
+        let held = p.process_mask(InputMode::AppActive, BIT_R3, t + HOLD_BACK_THRESHOLD);
+        assert_eq!(p.route_actions(held, false), [InputAction::ForceExitApp]);
+        assert!(p.process_mask(InputMode::HubHome, 0, t + HOLD_BACK_THRESHOLD).is_empty());
+    }
 
     #[test]
     fn r3_toggles_enter_and_exit_hub_without_retriggering_while_held() {

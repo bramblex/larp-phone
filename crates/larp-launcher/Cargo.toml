@@ -1,6 +1,6 @@
 [package]
 name = "larp-launcher"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 description = "GTA VI + Vice Phone native WebView2 GUI Launcher (zero console window)"
 license = "GPL-3.0-only"

@@ -329,6 +329,7 @@ struct NativePhoneFrame {
 struct PhoneStreamState {
     native_frame: Option<NativePhoneFrame>,
     native_open: bool,
+    gap_since: Option<u64>,
     config: Config,
     config_path: Option<PathBuf>,
     config_mtime: Option<(SystemTime, u64)>,
@@ -367,6 +368,7 @@ impl Default for PhoneStreamState {
         Self {
             native_frame: None,
             native_open: false,
+            gap_since: None,
             config: Config::default(),
             config_path: None,
             config_mtime: None,
@@ -417,10 +419,9 @@ pub(crate) fn on_present(accepted: bool) {
     let copied = PHONE_COPY_PENDING.swap(false, Ordering::AcqRel);
     if !copied { return; }
     let Some(state) = STATE.get() else { return };
-    let Ok(s) = state.try_lock() else {
-        larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
-        return;
-    };
+    // Contention is not a handoff. Leave BOTH the existing lease and its ack
+    // untouched; without an accepted present neither can be renewed.
+    let Ok(s) = state.try_lock() else { return };
     let visible = accepted && {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
         let hwnd = windows::Win32::Foundation::HWND(crate::host::presentation_hwnd());
@@ -433,7 +434,7 @@ pub(crate) fn on_present(accepted: bool) {
 }
 
 /// Called from `barriers::title_groups` immediately after recording a title barrier batch.
-pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures: &[Texture]) {
+pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures: &[Texture], mut before_copy: impl FnMut()) {
     let now = elapsed_ms();
     let last_check = LAST_CONFIG_CHECK_MS.load(Ordering::Relaxed);
     let need_reload = now == 0 || now.saturating_sub(last_check) >= RELOAD_INTERVAL_MS;
@@ -474,6 +475,11 @@ pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures:
     }
 
     let cfg = state.config.clone();
+    // A bed or cutscene can continue drawing the phone offscreen.
+    let interactive = larp_core::phone_context_active();
+    if cfg.mode == StreamMode::Shm && !interactive && !cfg.probe_log {
+        return;
+    }
 
     for t in textures {
         if t.resource.is_null() || t.layout[0] != LAYOUT_RENDER_TARGET || !is_readable_after_layout(t.layout[1]) {
@@ -509,9 +515,9 @@ pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures:
             continue;
         }
 
-        let copied = cfg.mode != StreamMode::Off
+        let copied = (cfg.mode == StreamMode::Test || interactive) && cfg.mode != StreamMode::Off
             && resolve_dst_format(desc.Format).is_some_and(|(fmt, kind)| {
-                state.inject_frame(list7, resource, &desc, *t, fmt, kind, &cfg, now)
+                state.inject_frame(list7, resource, &desc, *t, fmt, kind, &cfg, now, &mut before_copy)
             });
         if copied {
             state.matched_blits_since_log += 1;
@@ -520,7 +526,7 @@ pub(crate) fn after_title_barriers(list7: &ID3D12GraphicsCommandList7, textures:
         state.native_frame = Some(NativePhoneFrame { width, height, format: format_raw, replaced });
         if !replaced {
             PHONE_COPY_PENDING.store(false, Ordering::Release);
-            state.release_input();
+            if state.input_flags().is_none() { state.release_input(); }
         }
     }
 
@@ -606,6 +612,7 @@ impl PhoneStreamState {
         dst_kind: DstFormatKind,
         cfg: &Config,
         now_ms: u64,
+        before_copy: &mut impl FnMut(),
     ) -> bool {
         let Some(host) = crate::host::host() else {
             return false;
@@ -728,6 +735,9 @@ impl PhoneStreamState {
             }
         }
 
+        // Only now is the upload ready. Let deferred backends drain their
+        // pending barriers and mark this list as containing real GPU work.
+        before_copy();
         // Record Enhanced Barrier -> CopyTextureRegion -> Enhanced Barrier.
         let sub0 = [0u32, 0, 0, 0, 0, 0];
         let to_copy = Texture {
@@ -808,36 +818,64 @@ impl PhoneStreamState {
         }
     }
 
+    // Native phone: reserve just the system toggle while a live host is listening.
+    fn reserve_toggle(&self) {
+        let ready = self.native_open && larp_core::phone_context_active() && self.config.enabled && self.config.mode == StreamMode::Shm
+            && self.last_activity.is_some_and(|t| t.elapsed() < INPUT_HEARTBEAT_LIMIT)
+            && self.shm.as_ref().and_then(|m| read_shm_header(m.ptr, m.size))
+                .is_some_and(|h| h.flags & FLAG_HUB_READY != 0);
+        larp_core::reserve_phone_toggle(ready);
+    }
+
     fn release_input(&self) {
         larp_core::set_phone_input(larp_core::PhoneInput::Game, 0);
         self.acknowledge_input(false);
     }
 
-    // Consume the render observation once. Pixels, apps and heartbeats cannot open the phone.
+    // Missing title work may interrupt a live session, never start or extend one.
+    // Match the host's phone-close debounce. Explicit idle, stale writers and
+    // refused presents still revoke immediately.
     fn consume_native_frame(&mut self, now_ms: u64) -> bool {
-        let frame = self.native_frame.take()
-            .filter(|_| self.config.enabled && self.config.mode == StreamMode::Shm);
-        if let Some(rt) = frame {
-            self.native_open = true;
-            self.publish_rt_hit(now_ms, rt.width, rt.height, rt.format);
-            if rt.replaced && self.input_flags().is_some() {
-                return true;
-            }
-            self.release_input();
-        } else if self.native_open {
+        if !larp_core::phone_context_active() {
+            self.native_frame = None;
             self.native_open = false;
+            self.gap_since = None;
+            larp_core::reserve_phone_toggle(false);
             self.release_input();
             if let Some(mapping) = &self.status_shm {
-                // LPST +8 is aligned. Keep the internal counter monotonic across reopen.
-                unsafe { (&*mapping.ptr.add(8).cast::<AtomicU64>()).store(0, Ordering::Release) };
+                // LPST (seq=0, last_hit_ms=0) explicitly closes the session.
+                // A missed RT alone clears only seq and retains last_hit_ms.
+                unsafe {
+                    (&*mapping.ptr.add(16).cast::<AtomicU64>()).store(0, Ordering::Release);
+                    (&*mapping.ptr.add(8).cast::<AtomicU64>()).store(0, Ordering::Release);
+                }
             }
+            return false;
+        }
+        let frame = self.native_frame.take()
+            .filter(|_| self.config.enabled && self.config.mode == StreamMode::Shm);
+        self.native_open = frame.is_some();
+        self.reserve_toggle();
+        if let Some(rt) = frame {
+            self.publish_rt_hit(now_ms, rt.width, rt.height, rt.format);
+            if rt.replaced && self.input_flags().is_some() {
+                self.gap_since = None;
+                return true;
+            }
+        } else if let Some(mapping) = &self.status_shm {
+            // LPST +8 is aligned. Keep the internal counter monotonic across reopen.
+            unsafe { (&*mapping.ptr.add(8).cast::<AtomicU64>()).store(0, Ordering::Release) };
+        }
+        let since = *self.gap_since.get_or_insert(now_ms);
+        if self.input_flags().is_none() || now_ms.saturating_sub(since) >= 100 {
+            self.release_input();
         }
         false
     }
 
     fn finish_present(&self, accepted: bool, copied: bool) {
         use larp_core::PhoneInput;
-        let mode = match self.input_flags().filter(|_| self.native_open && accepted && copied) {
+        let mode = match self.input_flags().filter(|_| self.native_open && accepted && copied && larp_core::phone_context_active()) {
             None => PhoneInput::Game,
             Some(f) if f & FLAG_DESKTOP_BACK == 0 => PhoneInput::Hub,
             Some(f) if f & FLAG_KBM_CANCEL != 0 => PhoneInput::DesktopCancel,
@@ -2274,25 +2312,48 @@ mod tests {
         s.status_init_attempted = true; // never touch the live LPST in tests
         let rt = NativePhoneFrame { width: 512, height: 1024, format: 28, replaced: true };
         s.native_frame = Some(rt);
+        // Offscreen phone RT with a healthy writer and successful present.
+        larp_core::set_phone_context(false);
+        assert!(!s.consume_native_frame(90));
+        assert_eq!(check(&s, true, true), (false, 0));
+        assert!(!larp_core::phone_toggle_reserved());
+        larp_core::set_phone_context(true);
+        s.native_frame = Some(rt);
         let pending = s.consume_native_frame(100);
         let active = check(&s, true, pending);
         // Same valid pixels and heartbeat, but the next title frame has no RT.
         let absent = s.consume_native_frame(116);
+        let retained = larp_core::phone_input_hijacked() && !s.native_open;
+        let gap_ack = unsafe { (*ptr.add(56).cast::<AtomicU64>()).load(Ordering::Acquire) };
+        assert!(!s.consume_native_frame(216));
         let released = !larp_core::phone_input_hijacked() && !s.native_open;
         let late = check(&s, true, true);
         s.native_frame = Some(NativePhoneFrame { replaced: false, ..rt });
-        let native_only = s.consume_native_frame(132);
+        let native_only = s.consume_native_frame(232);
         let native_visible = s.native_open;
         s.native_frame = Some(rt);
-        let reopened = s.consume_native_frame(148);
+        let reopened = s.consume_native_frame(248);
+        assert_eq!(check(&s, true, reopened), (true, 123));
+        unsafe { (*ptr.add(24).cast::<AtomicU64>()).store(0, Ordering::Release); }
+        assert!(!s.consume_native_frame(264));
+        let idle_released = !larp_core::phone_input_hijacked();
+        unsafe { (*ptr.add(24).cast::<AtomicU64>()).store(3, Ordering::Release); }
+        s.native_frame = Some(rt);
+        assert!(s.consume_native_frame(280));
+        larp_core::set_phone_context(false);
+        assert_eq!(check(&s, true, true), (false, 0));
+        assert!(!larp_core::phone_toggle_reserved());
+        larp_core::set_phone_context(true);
         let missed = check(&s, true, false);
         let refused = check(&s, false, true);
         s.last_activity = Some(Instant::now() - Duration::from_secs(4));
         let stale = check(&s, true, true);
         std::mem::forget(s.shm.take());
-        assert!(empty);
+        larp_core::set_phone_context(false);
+        assert!(empty && idle_released);
         assert_eq!(active, (true, 123));
-        assert!(pending && !absent && released && !native_only && native_visible && reopened);
+        assert!(pending && !absent && retained && released && !native_only && native_visible && reopened);
+        assert_eq!(gap_ack, 123);
         assert_eq!([idle, hidden, late, missed, refused, stale], [(false, 0); 6]);
     }
 
